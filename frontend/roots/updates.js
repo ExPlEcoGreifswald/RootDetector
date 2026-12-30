@@ -25,12 +25,14 @@ RootUpdates = class {
         try {
             const result = await RootSecurity.request('/api/updates/check', 'POST')
             if(result.status == 'available'){
-                const release = new URL(result.url)
-                if(release.protocol != 'https:' || release.hostname != 'github.com'
-                        || !release.pathname.startsWith('/YohannesTesfay/Root-Detector/releases/tag/'))
+                const prefix = 'https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/'
+                const version = result.version
+                if(typeof version !== 'string' || version.length > 64
+                        || !/^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc\.[1-9][0-9]*)?$/.test(version)
+                        || (result.url !== prefix + 'v' + version && result.url !== prefix + version))
                     throw new Error('The release link was not recognized.')
                 $('#updates-status').text(`Version ${result.version} is available.`)
-                $('#updates-release-link').attr('href', release.href).show()
+                $('#updates-release-link').attr('href', result.url).show()
             } else if(result.status == 'current') {
                 $('#updates-status').text('No newer compatible release is published.')
             } else {

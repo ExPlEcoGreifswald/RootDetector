@@ -143,7 +143,7 @@ class DesktopHost:
             if not self.closed.is_set():
                 raise RuntimeError(
                     'Root Detector did not become ready within 30 minutes. '
-                    'Check the network, disk space, and {}.'.format(log_path(self.root))
+                    'Check disk space and {}.'.format(log_path(self.root))
                 )
         except Exception as exc:
             if not self.closed.is_set():
@@ -156,7 +156,9 @@ class DesktopHost:
         if not self.ready:
             confirmed = self.window.create_confirmation_dialog(
                 'Root Detector is still starting',
-                'Closing now will interrupt startup or model downloads. Close anyway?',
+                ('Closing now will interrupt startup. Close anyway?'
+                 if (self.root / 'INSTALL-MODE.txt').is_file() else
+                 'Closing now will interrupt startup or model downloads. Close anyway?'),
             )
             if confirmed:
                 self.stop_backend()

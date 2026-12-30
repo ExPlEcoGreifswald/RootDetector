@@ -331,8 +331,13 @@ RootsTraining = class extends BaseTraining {
             newname: new_modelname,
             options: this.get_training_options(),
         })
-            .done(_ => $('#training-new-modelname-field').hide())
-            .fail(_ => $('body').toast({message:'Saving failed.', class:'error', displayTime:0, closeIcon:true}))
-        $('#training-new-modelname')[0].value = ''
+            .done(_ => {
+                $('#training-new-modelname-field').hide()
+                $('#training-new-modelname')[0].value = ''
+            })
+            .fail(error => $('body').toast({
+                message: RootSecurity.error_message(error, 'Saving failed.'),
+                class: 'error', displayTime: 0, closeIcon: true,
+            }))
     }
 }

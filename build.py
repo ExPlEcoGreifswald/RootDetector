@@ -1,7 +1,8 @@
 #!/bin/python
 import os, shutil, sys, subprocess, json
 import datetime
-import argparse, zipfile, glob
+import argparse, zipfile
+from package_assets import copy_release_files, copy_windows_notices
 from runtime_manifest import validate_bundled_dlls, write_runtime_manifest
 from backend.release import REPOSITORY, version_key
 
@@ -36,6 +37,7 @@ if sys.platform == 'win32':
         parser.error('Install requirements-desktop-windows.txt before building: {}'.format(exc))
 os.environ['DO_NOT_RELOAD'] = 'true'
 from backend.app import App
+from backend.settings import parse_pretrained_models_file
 App().recompile_static(force=True)        #make sure the static/ folder is up to date
 
 build_name = '%s_DigIT_RootDetector'%(datetime.datetime.now().strftime('%Y-%m-%d_%Hh%Mm%Ss') )
@@ -78,9 +80,10 @@ if sys.platform == 'win32':
     os.rmdir(host_dir)
 
 shutil.copytree('static', build_dir+'/static')
-os.makedirs(build_dir+'/models/')
-shutil.copy('models/pretrained_models.txt', build_dir+'/models/')
-shutil.copy('release.json', build_dir+'/release.json')
+copy_release_files('.', build_dir, parse_pretrained_models_file('models/pretrained_models.txt'),
+                   bundle_models=args.installer_payload)
+if sys.platform == 'win32':
+    copy_windows_notices(build_dir)
 if 'linux' in sys.platform:
     os.symlink('/main/main', build_dir+'/main.run')
 elif not args.installer_payload:
@@ -118,13 +121,13 @@ build_info = (
     'GitHub Actions run: {}\n'
     'Package: {}\n'
 ).format(
-    'Root Detector installer preview' if args.installer_payload else 'Root Detector portable build',
+    'Root Detector Windows installer' if args.installer_payload else 'Root Detector portable build',
     release_metadata['version'],
     repository,
     commit,
     datetime.datetime.utcnow().replace(microsecond=0).isoformat() + 'Z',
     run_url,
-    'per-user installer payload with bundled PyTorch 1.10.1, CUDA 11.3 and CPU support'
+    'per-user installer with five verified models, bundled PyTorch 1.10.1, CUDA 11.3 and CPU support'
     if args.installer_payload else 'full portable ZIP (the legacy partial update ZIP is not published)',
 )
 open(build_dir+'/BUILD-INFO.txt', 'w').write(build_info)
@@ -149,18 +152,9 @@ elif sys.platform == 'win32' and not args.installer_payload:
     write_runtime_manifest(os.path.join(build_dir, 'main', 'torch', 'lib'), variant)
 
 
-# Build both archives locally; the workflow publishes only the full portable ZIP.
+# The desktop host and backend must always be updated together.
 if args.zip:
     shutil.rmtree(build_dir+'/cache', ignore_errors=True)
-
-    print('Zipping update package...')
-    files_to_zip  = []
-    files_to_zip += [os.path.join(build_dir, 'main', 'main.exe')]
-    files_to_zip += glob.glob(os.path.join(build_dir, 'static/**'), recursive=True)
-    with zipfile.ZipFile(build_dir+'.update.zip', 'w') as archive:
-        for f in files_to_zip:
-            archive.write(f, f.replace(build_dir, ''))
-
     print('Zipping full package...')
     shutil.make_archive(build_dir, "zip", build_dir)
     if sys.platform == 'win32':

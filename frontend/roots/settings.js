@@ -3,6 +3,7 @@
 RootsSettings = class extends BaseSettings{
 
     static settings_keydown_handler = undefined
+    static blocked_models = {}
 
     static async on_settings(){
         try {
@@ -49,6 +50,67 @@ RootsSettings = class extends BaseSettings{
         const data = await super.load_settings();
 
         this.update_gpu_info(data);
+        this.show_model_review(data)
+    }
+
+    static show_model_review(data){
+        const warning = $('#settings-model-warning')
+        const panel = $('#settings-model-review')
+        const list = $('#settings-model-candidates').empty()
+        const pending = data.pending_models ?? []
+        const blocked = Object.entries(data.blocked_models ?? {})
+        if(blocked.length && !Object.keys(this.blocked_models).length)
+            $('body').toast({class: 'warning', message: 'A saved model needs review. Open Settings before processing.'})
+        this.blocked_models = data.blocked_models ?? {}
+        warning.toggle(!!blocked.length).text(blocked.length
+            ? 'Not loaded: ' + blocked.map(([kind, name]) => kind + '/' + name).join(', ')
+                + '. Review your local models or select a replacement, then save Settings.'
+            : '')
+        if(this.blocked_models.exclusion_mask)
+            $('#settings-exclusionmask-model-field').show()
+        panel.toggle(!!pending.length)
+        for(const candidate of pending){
+            const label = candidate.kind + '/' + candidate.filename
+            const item = $('<div>').addClass('item').appendTo(list)
+            $('<div>').text(label).appendTo(item)
+            $('<code>').text('SHA-256: ' + candidate.sha256).appendTo(item)
+            $('<button type="button" class="ui small basic button">Trust model…</button>')
+                .on('click', () => this.review_model(candidate)).appendTo(item)
+        }
+    }
+
+    static async review_model(candidate){
+        try {
+            const label = candidate.kind + '/' + candidate.filename
+            const approved = await RootDialogs.confirm(
+                'Model files can run code on this computer. Only trust a file you trained yourself '
+                + 'or verified with its provider. Trust ' + label + ' with SHA-256 ' + candidate.sha256 + '?',
+                {title: 'Trust this exact model?', confirmLabel: 'Trust model'}
+            )
+            if(!approved)
+                return
+            await RootSecurity.request('/api/models/trust', 'POST', {...candidate, trust: true})
+            const data = await $.get('/settings')
+            GLOBAL.available_models = data.available_models
+            const suffix = /\.(pt\.zip|pt|pkl)$/
+            const selected = candidate.filename.replace(suffix, '')
+            const dropdown = {
+                detection: '#settings-active-model',
+                exclusion_mask: '#settings-exclusionmask-model',
+                tracking: '#settings-tracking-model',
+            }[candidate.kind]
+            const control = $(dropdown)
+            const current = control.dropdown('get value')
+            this.update_model_selection_dropdown(
+                data.available_models[candidate.kind],
+                this.blocked_models[candidate.kind] == selected ? selected : current,
+                control
+            )
+            this.show_model_review(data)
+            $('body').toast({class: 'success', message: 'Model approved. Check your selections and save Settings.'})
+        } catch(error) {
+            $('body').toast({class: 'error', message: RootSecurity.error_message(error)})
+        }
     }
 
     //override

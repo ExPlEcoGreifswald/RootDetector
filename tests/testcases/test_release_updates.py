@@ -1,5 +1,7 @@
+import http.client
 import io
 import json
+from pathlib import Path
 import urllib.error
 
 from backend import release
@@ -9,12 +11,38 @@ def published(tag, *, prerelease=False, assets=True, draft=False):
     filenames = [release.INSTALLER_ASSET, release.PORTABLE_ASSET] if assets else []
     return {'tag_name': tag, 'draft': draft, 'prerelease': prerelease,
             'html_url': 'https://elsewhere.example/unsafe',
-            'assets': [{'name': name, 'state': 'uploaded'} for name in filenames]}
+            'assets': [{'name': name, 'state': 'uploaded', 'size': 100} for name in filenames]}
 
 
 def response_for(items):
     payload = json.dumps(items).encode('utf-8')
     return lambda request, timeout: io.BytesIO(payload)
+
+
+def test_official_package_and_endpoint():
+    root = Path(__file__).resolve().parents[2]
+    info = release.package_info(root)
+    assert info['repository'] == 'ExPlEcoGreifswald/RootDetector'
+    assert info['version'] is not None
+    requests = []
+
+    def published_releases(request, timeout):
+        requests.append((request.get_method(), request.full_url, timeout))
+        return io.BytesIO(b'[]')
+
+    assert release.find_update(info, open_url=published_releases)['status'] == 'current'
+    assert requests == [('GET', 'https://api.github.com/repos/ExPlEcoGreifswald/RootDetector/releases?per_page=20', 5)]
+
+
+def test_invalid_build_never_checks_github(tmp_path):
+    for metadata in [
+        {'version': '0.1.0-rc.8', 'channel': 'preview', 'repository': 'YohannesTesfay/Root-Detector'},
+        {'version': '0.1.0-rc.9', 'channel': 'stable', 'repository': release.REPOSITORY},
+        {'version': '0.1.0', 'channel': 'preview', 'repository': release.REPOSITORY},
+    ]:
+        (tmp_path / 'release.json').write_text(json.dumps(metadata), encoding='utf-8')
+        assert release.package_info(tmp_path)['version'] is None
+        assert release.find_update(metadata, open_url=None)['status'] == 'unavailable'
 
 
 def test_installed_version_reads_package_not_user_copy(tmp_path):
@@ -44,7 +72,29 @@ def test_preview_finds_newest_complete_published_release():
              published('v0.1.0'), published('v0.2.0-rc.1', prerelease=True)]
     found = release.find_update(info, open_url=response_for(items))
     assert found == {'status': 'available', 'version': '0.2.0-rc.1',
-                     'url': 'https://github.com/YohannesTesfay/Root-Detector/releases/tag/v0.2.0-rc.1'}
+                     'url': 'https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/v0.2.0-rc.1'}
+
+
+def test_preview_can_move_to_stable_and_ignores_non_app_releases():
+    info = {'version': '0.1.0-rc.9', 'channel': 'preview', 'package': 'installer'}
+    items = [published(tag) for tag in [
+        'v2026-10-07', 'assets_v2023-03-22', 'models-v1', 'v0.1.00',
+        'v1.0.0/../../other', 'v' + '9' * 5000 + '.0.0', None, 'v0.1.0',
+    ]]
+    items.extend([published('v0.1.0-rc.10', prerelease=True), published('v0.2.0-rc.3')])
+    assert release.find_update(info, open_url=response_for(items)) == {
+        'status': 'available', 'version': '0.1.0',
+        'url': 'https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/v0.1.0',
+    }
+
+
+def test_malformed_and_incomplete_assets_do_not_offer_an_update():
+    info = {'version': '0.1.0', 'channel': 'stable', 'package': 'installer'}
+    bad = published('v0.2.0', assets=False)
+    good = published('v0.3.0')['assets'][0]
+    bad['assets'] = [None, dict(good, name=[]), dict(good, name=good['name'] + '.partial'),
+                     dict(good, size=0), dict(good, size=True), dict(good, state='starter')]
+    assert release.find_update(info, open_url=response_for([bad]))['status'] == 'current'
 
 
 def test_stable_ignores_preview_and_requires_complete_release():
@@ -74,7 +124,10 @@ def test_offline_and_unexpected_release_data_are_not_updates():
     info = {'version': '0.1.0-rc.1', 'channel': 'preview'}
     def offline(_request, timeout):
         raise urllib.error.URLError('offline')
+    def incomplete(_request, timeout):
+        raise http.client.IncompleteRead(b'[')
     assert release.find_update(info, open_url=offline)['status'] == 'unavailable'
+    assert release.find_update(info, open_url=incomplete)['status'] == 'unavailable'
     assert release.find_update(info, open_url=response_for({'message': 'rate limited'}))['status'] == 'unavailable'
     assert release.find_update(info, open_url=response_for([
         published('v0.2.0', prerelease=True),

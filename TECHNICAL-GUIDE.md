@@ -78,7 +78,7 @@ The default **Original sampling** retains the stored `legacy` value and matcher 
 | `docker/core/` | Reproducible Python 3.7 CPU test/application image |
 | `build.py` | PyInstaller release builder |
 | `.github/workflows/build.yml` | Manually dispatched Windows binary build |
-| `.github/workflows/build-installer.yml` | Manually dispatched, unqualified per-user installer preview |
+| `.github/workflows/build-installer.yml` | Build and verify the per-user offline installer |
 
 Do not edit generated `static/`. Root-specific changes that must be committed atomically belong in this repository rather than as an uncommitted change inside `base/`.
 
@@ -88,15 +88,15 @@ The reference stack is Python 3.7 with PyTorch 1.10.1 and TorchVision 0.11.2. Th
 
 The installer candidate uses a separate PyInstaller build with bundled PyTorch 1.10.1/CUDA 11.3 libraries supporting both CPU and compatible NVIDIA GPUs. Install `requirements-runtime-windows.txt` after the normal requirements for that build. The build compares every packaged Torch DLL with the build environment and writes a runtime integrity manifest; startup verifies it before loading Torch. The portable ZIP retains automatic first-launch CPU/CUDA library selection, with pinned wheel SHA-256 verification, bounded streaming, staged replacement, and offline integrity checks. Moving a portable folder initialized with CPU libraries to a GPU machine requires fresh runtime provisioning; the installer already contains both capabilities. An unavailable requested GPU raises an actionable error instead of silently changing the run to CPU.
 
-The installer's `INSTALL-MODE.txt` marker activates `%LOCALAPPDATA%\RootDetector` for settings, downloaded models, logs, and working cache before backend imports. A per-user lock prevents a second installed copy from clearing the first copy's working cache. Setup and uninstall hold exclusive access to that same lock file while changing program files, blocking active applications across Windows sessions (including SSH/RDP) and preventing application startup during maintenance. The older session-local application mutex remains an additional guard. Setup releases the file lock after installation changes finish and before its optional postinstall launch; failed/cancelled maintenance and process exits release the handle without deleting user data. Program files remain under `%LOCALAPPDATA%\Programs\RootDetector`; uninstall does not remove the user-data directory. Upgrades replace the packaged Torch DLL directory to avoid retaining obsolete libraries. The portable ZIP has no marker and retains its existing in-folder behavior. Windows CPU/GPU, installation, and upgrade acceptance must pass on the exact artifacts before release.
+The installer's `INSTALL-MODE.txt` marker activates `%LOCALAPPDATA%\RootDetector` for settings, reference and locally trained models, logs, and working cache before backend imports. A per-user lock prevents a second installed copy from clearing the first copy's working cache. Setup and uninstall hold exclusive access to that same lock file while changing program files, blocking active applications across Windows sessions (including SSH/RDP) and preventing application startup during maintenance. The older session-local application mutex remains an additional guard. Setup releases the file lock after installation changes finish and before its optional postinstall launch; failed/cancelled maintenance and process exits release the handle without deleting user data. Program files remain under `%LOCALAPPDATA%\Programs\RootDetector`; uninstall does not remove the user-data directory. Upgrades replace the packaged Torch DLL directory to avoid retaining obsolete libraries. The portable ZIP has no marker and retains its existing in-folder behavior. Windows CPU/GPU, installation, and upgrade acceptance must pass on the exact artifacts before release.
 
-Model files, including Torch packages and compatibility `.pkl` models, are executable trusted inputs. Keep automatic discovery confined to the configured model directory, use only reviewed model sources, and never place imported image/result data there. Downloaded pretrained models and runtime wheels are checksum-verified; locally trained models remain supported.
+Model files contain executable code. `backend/model_trust.py` checks the loaded bytes against the official manifest or an explicit approval in the current instance's `trusted-models.json`. Earlier custom models remain on disk. An untrusted saved selection blocks processing instead of silently switching models. Verify the SHA-256 with the producer before approving any external model in **Settings → Review local models**. Browser training saves register their exact digest automatically. Changing the name, category or bytes requires fresh approval. Keep the trust registry separate from imported data.
 
 Evaluation rejects masks with different shapes instead of broadcasting them. A metric with a zero denominator is `None` internally and `N/A` in CSV: IoU/F1 are undefined when both masks have no positive pixels, precision when there are no predicted positives, and recall when there are no annotated positives. One-sided empty masks have zero IoU/F1. Existing nonempty definitions and the treatment of red annotation pixels remain unchanged.
 
-`models/pretrained_models.txt` declares five downloads: WM and beech detection models, matching exclusion-mask models, and one tracking model. Each entry includes a SHA-256 checksum. Downloads stream to a temporary file, are verified, and are atomically installed. An existing corrupt model is replaced with a verified copy.
+The [models-v1 release](https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/models-v1) preserves the five RC8 packages byte-for-byte; see [MODELS.md](MODELS.md). `backend/settings.py` pins the SHA-256 of the LF-normalized UTF-8 manifest independently of the files. A new approved set requires a new release, an updated manifest, release URL and digest, a provenance update and model regression tests.
 
-Application startup still fetches missing models. This is required for the downloadable Windows ZIP, which contains the manifest but not the large weights. Developers and CI should prefetch explicitly so startup is deterministic.
+Setup carries the five approved packages in its program directory. First launch copies missing or invalid official models from there into the per-user model directory, verifies each staged file and atomically installs it. No network fallback is used by Setup. If both copies are bad, reinstall. Portable builds and source checkouts fetch missing or invalid files; prefetch explicitly for CI. Do not copy entire workstation model directories into packages.
 
 ## Docker Development
 
@@ -127,8 +127,8 @@ The fast suite is suitable for every change; run the model-dependent smoke suite
 Where a compatible Python 3.7 environment is available:
 
 ```bash
-git clone --recurse-submodules https://github.com/YohannesTesfay/Root-Detector.git
-cd Root-Detector
+git clone --recurse-submodules https://github.com/ExPlEcoGreifswald/RootDetector.git
+cd RootDetector
 python3.7 -m venv venv
 source venv/bin/activate              # Linux/macOS
 # venv\Scripts\activate             # Windows cmd.exe
@@ -167,7 +167,9 @@ python main.py --training \
   --output retrained-model.pt.zip
 ```
 
-Tracking remains browser-only. Browser/API training uses `training_type`, `epochs`, and `learning_rate`; the command-line option `--lr` and API field `lr` remain compatibility aliases. If both API names are supplied, their values must match. **Files → Restore Detection Results** loads prior prediction PNGs or ZIPs as detection results without registering training labels. **Training → Import Reviewed Labels** accepts matching PNG masks only; browser training selects these separately imported labels and requires an explicit per-run confirmation that all were independently reviewed. Both `/api/training/runs` and legacy `/training` reject requests without `label_review: {"source":"user_reviewed","confirmed":true}`. The browser also sends `label_filenames`, one separately named PNG per source image, avoiding collisions with cached detection outputs; older clients may omit this field and use conventional annotation names. The confirmation is an auditable user assertion, not proof of label quality; users must not relabel predictions as reviewed masks without independent review. CLI users remain responsible for supplying reviewed masks. Browser training starts an asynchronous run, polls progress, and can enter `queued`, `running`, `cancelling`, `completed`, `cancelled`, or `failed`. Only a completed run can be saved. Legacy released models are wrapped so swallowed runtime errors become failures, while newly built model sources return the state directly. A full released-model training run is still required on each supported CPU/GPU target before release.
+CLI custom model overrides can supply an independently verified digest via `--model-sha256` for `--model` or `--exclusionmask-model-sha256` for `--exclusionmask_model`. An unmodified official package needs no extra flag.
+
+Tracking runs in the desktop/browser UI. Browser/API training uses `training_type`, `epochs`, and `learning_rate`; the command-line option `--lr` and API field `lr` remain compatibility aliases. If both API names are supplied, their values must match. **Files → Restore Detection Results** loads prior prediction PNGs or ZIPs as detection results without registering training labels. **Training → Import Reviewed Labels** accepts matching PNG masks only; browser training selects these separately imported labels and requires an explicit per-run confirmation that all were independently reviewed. Both `/api/training/runs` and legacy `/training` reject requests without `label_review: {"source":"user_reviewed","confirmed":true}`. The browser also sends `label_filenames`, one separately named PNG per source image, avoiding collisions with cached detection outputs; older clients may omit this field and use conventional annotation names. The confirmation is an auditable user assertion, not proof of label quality; users must not relabel predictions as reviewed masks without independent review. CLI users remain responsible for supplying reviewed masks. Browser training starts an asynchronous run, polls progress, and can enter `queued`, `running`, `cancelling`, `completed`, `cancelled`, or `failed`. Only a completed run can be saved. Legacy released models are wrapped so swallowed runtime errors become failures, while newly built model sources return the state directly. A full released-model training run is still required on each supported CPU/GPU target before release.
 
 CLI commands now return meaningful process exit codes: `0` for success, `1` for failure or invalid input, `2` when image processing produced partial results, and `130` for cancelled processing or training. Running `python main.py` without a CLI operation still starts the browser application.
 
@@ -177,6 +179,7 @@ Soft segmentation and exclusion-mask caches are content-addressed. Their sidecar
 
 | Endpoint | Purpose |
 | --- | --- |
+| `POST /api/models/trust` | Approve the reviewed local model by category, filename and SHA-256; requires explicit confirmation |
 | `GET /api/session` | Return the random per-launch request token and upload limits |
 | `POST /file_upload` | Store an uploaded file in the cache |
 | `POST /api/preparation/inspect` | Stage one bounded source and return metadata plus a display-only thumbnail |
@@ -219,7 +222,7 @@ The release builder produces the same directory-bundle/full-ZIP format and adds 
 
 The window host is built separately with `requirements-desktop-windows.txt` so PyInstaller does not duplicate the large CPU/CUDA runtime. It requires Microsoft WebView2 Runtime; the BAT launcher and the installer's browser-fallback Start-menu shortcut remain available. `GET /api/desktop/activity` lets the host warn before closing active pipeline, training, or Detection export/transfer jobs; it also asks users to confirm that session results were saved and checked before the cache is cleared on exit. Window-host diagnostics go to `logs/desktop-host.log` in a portable package or `%LOCALAPPDATA%\RootDetector\logs\desktop-host.log` for an install. Browser and CLI behavior remain unchanged when `ROOTDETECTOR_DESKTOP_HOST` is unset.
 
-Large Detection Download All requests create an asynchronous ZIP64 archive through `POST /api/exports/detection`; `GET /api/exports/detection/<id>` reports preparation progress, and `GET /api/exports/detection/<id>/download` serves the same disk file with a stable URL, content length, and HTTP range support. `GET /api/exports/detection` lists recent ready archives for restart recovery. The server validates cached result paths and preparation sidecars, writes a temporary ZIP, then atomically publishes it under `exports/` (installed: `%LOCALAPPDATA%\RootDetector\exports`). No bulk browser Blob is generated. The UI deliberately reports only **archive ready**, not **saved**, because a browser Save dialog can fail after the request starts. Finished archives are not automatically deleted; users must verify and remove old exports to reclaim space. The ephemeral cache still clears on startup/exit, so a completed archive must be prepared before closing to preserve that run's detection results.
+Large Detection Download All requests create an asynchronous ZIP64 archive through `POST /api/exports/detection`; `GET /api/exports/detection/<id>` reports preparation progress, and `GET /api/exports/detection/<id>/download` serves the same disk file with a stable URL, content length, and HTTP range support. `GET /api/exports/detection` returns the latest ready archive for restart recovery. The server validates cached result paths and preparation sidecars, writes a temporary ZIP, then atomically publishes it under `exports/` (installed: `%LOCALAPPDATA%\RootDetector\exports`). No bulk browser Blob is generated. The UI deliberately reports only **archive ready**, not **saved**, because a browser Save dialog can fail after the request starts. Only the latest app-managed Detection ZIP is kept for recovery. Superseded managed copies are pruned after active downloads finish. Files saved by users and pre-RC8 legacy archives are not pruned. The ephemeral cache still clears on startup/exit, so a completed archive must be prepared before closing to preserve that run's detection results.
 
 The desktop host uses an unpacked PyInstaller directory: the earlier self-extracting host was quarantined by Defender on ML-Desk. The pinned pywebview 5.0.4 disables downloads by default, so the host explicitly enables them; WebView2 then opens a Windows Save dialog for detection/tracking ZIP exports. Qualify both Defender behavior and a real window export on each final package, rather than relying on API-only download tests.
 
@@ -236,20 +239,18 @@ The browser fallback launcher:
 
 When `--prune-torchlibs` is used, the first launch downloads the required Windows PyTorch libraries. The application then downloads and verifies missing model packages and loads the configured models. The primary `RootDetector.exe` launcher shows the local UI in its own window; the fallback BAT opens the default browser. Users should not run the source `main.py` from a packaged download.
 
-The PyTorch-library downloader verifies pinned wheel hashes, bounds downloads/extraction, stages replacement atomically, and verifies a local runtime manifest before reuse. Code signing, completely offline model bundles, and Python/runtime modernization remain follow-ups.
+The PyTorch-library downloader verifies pinned wheel hashes, bounds downloads/extraction, stages replacement atomically, and verifies a local runtime manifest before reuse. Code signing and Python/runtime modernization remain follow-ups.
 
 ## Windows Release Workflow
 
-Pushing source does not replace a Windows download. The **Build Windows Binaries** and **Build Windows Installer Preview** workflows produce full packages for the selected branch; their Action artifacts are temporary. The portable artifact contains `RootDetector-Windows-portable.zip` and its SHA-256 file; the installer artifact contains `RootDetector-Windows-Setup.exe` and its SHA-256 file. Both include `RootDetector.exe` and `main\main.exe`; the portable ZIP also includes the BAT fallback. An early installer compile with a small placeholder payload catches script syntax errors before the large runtime build. The older PDF's `main.bat` instruction applies only to historical downloads.
+The `release/**` branch runs core/browser tests and both Windows builds. Use a draft fork PR and verify the exact commit before promotion. Actions artifacts are temporary; **Build Windows Binaries** produces the portable ZIP, and **Build Windows Installer** produces Setup. Preview installers use the artifact suffix `-preview`.
 
-1. Open a PR against the fork's `main`, run both Docker suites, and dispatch the Windows build on that PR branch.
-2. Verify the ZIP hash and `BUILD-INFO.txt`, extract into a fresh folder, then test launch, first-run downloads, detection, tracking, export, restart, and paths with spaces.
-3. Qualify release-sensitive GPU behavior on the packaged Windows build. Record its evidence and remaining gates in the fork PR; historical acceptance notes are kept locally and in Git history.
-4. After review and merge, build the exact fork `main` head intended for release. Verify both package `release.json` files, checksums and `BUILD-INFO.txt` against that commit. Publish the tested installer, portable ZIP, and both SHA-256 files on a GitHub Release with a matching tag such as `v0.1.0-rc.3`. Keep it a draft until artifacts and release notes are reviewed; mark preview versions as prereleases. Do not use the legacy partial update ZIP.
+1. Test a fresh recursive checkout. Check the pinned [DigIT-Base-UI](https://github.com/ExPlEcoGreifswald/DigIT-Base-UI) revision and model hashes. Run the core, real-model, browser and packaging tests.
+2. Check both package digests, `release.json` and `BUILD-INFO.txt`. Qualify clean offline Setup, guarded in-place upgrade, data preservation, portable provisioning, CPU/CUDA, reviewed-label training and a real WebView2 Save. Check archive contents, statistics, CRC and restart recovery.
+3. After fork acceptance and upstream review, build the exact approved ExPlEco release commit with matching version and channel. Repeat final artifact tests. Draft a release containing `RootDetector-Windows-Setup.exe`, `RootDetector-Windows-portable.zip` and both SHA-256 files. Never include researcher data or settings.
+4. Use a matching tag such as `v0.1.0` for stable releases. Mark release candidates as prereleases. After approval, publish, check anonymous downloads and verify discovery from an earlier version.
 
-`release.json` is the common application version and release channel for both packages; `BUILD-INFO.txt` additionally records the source commit and Actions run. The installer uses the same version in Windows Add/Remove Programs. The browser reads package metadata through `GET /api/version` at runtime, not from copied user-data files. **About → Check for updates** calls token-protected `POST /api/updates/check`; the backend reads up to 20 published GitHub releases with a short timeout, accepts only comparable version tags containing the relevant complete Windows package, and returns a fixed GitHub release-page link. Preview builds can see preview and stable releases; stable builds ignore previews. The app never downloads, replaces, or executes an update. A release in another repository requires an intentional metadata and backend URL change before building.
-
-PyInstaller cannot cross-build the Windows package from macOS or Linux. A new package also changes the launcher name, so existing scripts calling `main.bat` require an explicit update.
+**About → Check for updates** reads up to 20 published ExPlEco releases on demand. Only matching version/channel tags with a nonempty uploaded package qualify. Stable builds ignore previews. Model releases, historic calendar tags and drafts are excluded. The app only opens the release page. RC8 still checks the fork and needs a one-time manual upgrade. Keep `release.json`, `backend/release.py`, the browser link validator and related tests in sync.
 
 ## Build Commands
 
@@ -260,7 +261,7 @@ python fetch_pretrained_models.py
 python build.py --zip --prune-torchlibs
 ```
 
-Artifacts are written under `builds/`. The full ZIP is the package for new users. The builder retains a smaller legacy `.update.zip` for compatible existing installations, but the workflow does not publish it because it lacks standalone dependencies, compatibility checks, and rollback.
+Artifacts are written under `builds/`. Setup uses a separate CUDA-enabled environment and `python build.py --installer-payload`, followed by Inno Setup; see the installer workflow. Only complete packages are produced.
 
 ## Fork Workflow
 
@@ -274,7 +275,7 @@ git push origin main
 git switch -c feature/my-change
 ```
 
-Keep commits focused and explicitly mention changes to the model manifest, generated release behavior, or the `base/` submodule pointer. See [AGENTS.md](AGENTS.md) for contributor conventions.
+Keep commits focused and explicitly mention changes to the model manifest, generated release behavior, or the `base/` submodule pointer.
 
 ## Known Constraints and Next Work
 

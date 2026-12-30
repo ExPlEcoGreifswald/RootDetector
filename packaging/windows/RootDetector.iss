@@ -49,9 +49,12 @@ Name: "{autodesktop}\Root Detector"; Filename: "{app}\RootDetector.exe"; Working
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
 [Run]
-Filename: "{app}\RootDetector.exe"; Description: "Start Root Detector"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\RootDetector.exe"; Description: "Start Root Detector"; Flags: nowait postinstall skipifsilent; Check: WebView2Installed
 
 [Code]
+const
+  WebView2Client = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+
 var
   LifecycleHandle: Integer;
   LifecycleAcquired: Boolean;
@@ -63,6 +66,18 @@ function OpenLifecycleFile(FileName: String; DesiredAccess, ShareMode: Cardinal;
 
 function CloseLifecycleHandle(Handle: Integer): Integer;
   external 'CloseHandle@kernel32.dll stdcall';
+
+function WebView2Installed: Boolean;
+var
+  VersionString: String;
+begin
+  { Evergreen is registered under the 32-bit machine key or the current user. }
+  Result := RegQueryStringValue(HKLM32, WebView2Client, 'pv', VersionString) and
+    (VersionString <> '') and (VersionString <> '0.0.0.0');
+  if not Result then
+    Result := RegQueryStringValue(HKCU, WebView2Client, 'pv', VersionString) and
+      (VersionString <> '') and (VersionString <> '0.0.0.0');
+end;
 
 function AcquireLifecycleLock: String;
 var
@@ -113,8 +128,15 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   { All install mutations are complete. Release before the optional
     postinstall launch on the Completed page. }
-  if CurStep = ssPostInstall then
+  if CurStep = ssPostInstall then begin
     ReleaseLifecycleLock;
+    if not WebView2Installed then
+      SuppressibleMsgBox(
+        'The desktop window needs Microsoft Edge WebView2 Runtime. ' +
+        'Install the Evergreen Runtime from Microsoft, or select ' +
+        '"Root Detector (browser fallback)" from the Start menu.',
+        mbInformation, MB_OK, IDOK);
+  end;
 end;
 
 procedure DeinitializeSetup;

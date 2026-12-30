@@ -23,9 +23,8 @@ def packaged_startup_error(exc):
     print('[ERROR] RootDetector could not start: {}{}'.format(exc, diagnostic_hint))
     if os.environ.get('ROOTDETECTOR_INSTALLED') == '1':
         print(
-            'The installed package includes PyTorch and downloads verified models '
-            'on first launch. If the runtime is incomplete, reinstall RootDetector. '
-            'For model downloads, check the connection and available disk space.'
+            'The installer includes PyTorch and the reference models. Check available '
+            'disk space and reinstall Root Detector if the package is incomplete.'
         )
     else:
         print(

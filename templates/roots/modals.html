@@ -34,6 +34,14 @@
     <div class="header" id="settings-dialog-title"> Settings </div>
   
     <div class="ui form content">
+      <div id="settings-model-warning" class="ui visible warning message" role="alert"
+           style="display:none; overflow-wrap:anywhere"></div>
+      <details class="field" id="settings-model-review" style="display:none; overflow-wrap:anywhere">
+        <summary>Review local models</summary>
+        <p>These files are not loaded. Approve only files you trained yourself or verified with
+           the provider. A changed file requires a new review.</p>
+        <div id="settings-model-candidates" class="ui divided list"></div>
+      </details>
       
       <div class="field">
         <label id="settings-active-model-label">Root detection model</label>

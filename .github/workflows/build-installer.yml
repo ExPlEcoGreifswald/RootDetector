@@ -1,4 +1,4 @@
-name: Build Windows Installer Preview
+name: Build Windows Installer
 
 on:
   workflow_dispatch:
@@ -79,67 +79,109 @@ jobs:
           & $compilerPath "/DAppVersion=$($release.version)" packaging/windows/RootDetector.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
       - name: Record installer checksum
+        id: package
         shell: pwsh
         run: |
           $artifact = Get-Item builds/RootDetector-Windows-Setup.exe
+          if ($artifact.Length -ge 2GB) { throw 'The installer exceeds the GitHub release asset limit.' }
+          $channel = (Get-Content release.json -Raw | ConvertFrom-Json).channel
+          $suffix = if ($channel -eq 'preview') { '-preview' } else { '' }
+          "name=RootDetector-Windows-installer$suffix" >> $env:GITHUB_OUTPUT
           $hash = (Get-FileHash -Algorithm SHA256 $artifact).Hash.ToLowerInvariant()
           [System.IO.File]::WriteAllText((Join-Path $PWD 'builds/RootDetector-Windows-Setup.sha256'), "$hash  $($artifact.Name)`n", [System.Text.Encoding]::ASCII)
           python -c "import pathlib; data=pathlib.Path('builds/RootDetector-Windows-Setup.sha256').read_bytes(); assert data.endswith(b'\n') and b'\r' not in data"
           if ($LASTEXITCODE -ne 0) { throw 'Installer checksum file must use LF line endings.' }
-      - name: Silent install and uninstall smoke
+      - name: Clean offline launch, model repair, guarded upgrade and uninstall
         shell: pwsh
         run: |
           $installer = (Resolve-Path builds/RootDetector-Windows-Setup.exe).Path
           $installed = Join-Path $env:LOCALAPPDATA 'Programs\RootDetector'
           $data = Join-Path $env:LOCALAPPDATA 'RootDetector'
+          if ((Test-Path $installed) -or (Test-Path $data)) { throw 'Test requires a clean runner profile.' }
           $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
           $application = Join-Path $installed 'main\main.exe'
           $desktopHost = Join-Path $installed 'RootDetector.exe'
           if (-not (Test-Path $application)) { throw 'Installed application is missing.' }
           if (-not (Test-Path $desktopHost)) { throw 'Installed desktop window is missing.' }
+          foreach ($name in 'LICENSE','THIRD_PARTY_NOTICES.md','MODELS.md','release.json','models\pretrained_models.txt') {
+            if ((Get-FileHash (Join-Path $installed $name)).Hash -ne (Get-FileHash $name).Hash) {
+              throw "Installed release file differs from source: $name"
+            }
+          }
+          if (-not (Test-Path (Join-Path $installed 'licenses\Python.txt'))) { throw 'Missing runtime licences.' }
           $hostCheck = Start-Process -FilePath $desktopHost -ArgumentList '--check-package' -Wait -PassThru
           if ($hostCheck.ExitCode -ne 0) { throw 'Installed desktop window is incomplete.' }
           $release = Get-Content release.json -Raw | ConvertFrom-Json
           $installedRelease = Get-Content (Join-Path $installed 'release.json') -Raw | ConvertFrom-Json
           if ($installedRelease.version -ne $release.version) { throw 'Installed application version differs from source.' }
           $models = Join-Path $data 'models'
+          if (Test-Path $models) { throw 'Expected no user model cache before first launch.' }
+          # Keep loopback available, but make HTTP(S) downloads unavailable to
+          # the app's urllib downloader. Do not change the runner's firewall.
+          $env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:1'
+          $env:NO_PROXY = '127.0.0.1,localhost'
+          $env:ROOTDETECTOR_DESKTOP_HOST = '1'
           & $application --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "Installed application failed startup: $LASTEXITCODE" }
           if (-not (Test-Path (Join-Path $data 'static\index.html'))) { throw 'Installed browser assets are missing.' }
           if (-not (Test-Path (Join-Path $data 'BUILD-INFO.txt'))) { throw 'Build provenance was not retained.' }
-          $applicationProcess = Start-Process -FilePath $application -WorkingDirectory $env:TEMP -PassThru
-          try {
-            $ready = $false
-            for ($attempt = 0; $attempt -lt 300; $attempt++) {
-              $applicationProcess.Refresh()
-              if ($applicationProcess.HasExited) { throw "Installed app exited before readiness: $($applicationProcess.ExitCode)" }
+          function Wait-ForBackend($process) {
+            for ($attempt = 0; $attempt -lt 150; $attempt++) {
+              $process.Refresh()
+              if ($process.HasExited) { throw "Installed app exited before readiness: $($process.ExitCode)" }
               try {
                 $session = Invoke-RestMethod -Uri 'http://127.0.0.1:5000/api/session' -TimeoutSec 2
-                if ($session.asset_schema -and $session.token) { $ready = $true; break }
-              } catch { Start-Sleep -Seconds 1 }
+                if ($session.asset_schema -and $session.token) { return }
+              } catch {}
+              Start-Sleep -Seconds 1
             }
-            if (-not $ready) { throw 'Installed app did not become ready within 300 seconds.' }
+            throw 'Installed app did not become ready.'
+          }
+          $expected = @{}
+          foreach ($line in Get-Content (Join-Path $installed 'models\pretrained_models.txt')) {
+            if (-not $line.Trim() -or $line.Trim().StartsWith('#')) { continue }
+            $entry = $line.Trim() -split '\s+:\s+'
+            if ($entry.Count -ne 3 -or $entry[2] -notmatch '^[0-9a-f]{64}$') { throw 'Invalid model manifest.' }
+            $bundled = Join-Path $installed "models\$($entry[0])"
+            if ((Get-FileHash $bundled).Hash -ne $entry[2]) { throw "Invalid bundled model: $bundled" }
+            $expected.Add((Join-Path $models $entry[0]), $entry[2])
+          }
+          if ($expected.Count -ne 5) { throw 'Unexpected number of bundled models.' }
+          $modelPaths = @($expected.Keys)
+          function Assert-Preserved {
+            foreach ($path in $expected.Keys) {
+              if ((Get-FileHash -LiteralPath $path).Hash -ne $expected[$path]) { throw "Missing or damaged: $path" }
+            }
+          }
+          function Assert-Ready {
             $version = Invoke-RestMethod -Uri 'http://127.0.0.1:5000/api/version' -TimeoutSec 10
-            if ($version.version -ne $release.version -or $version.package -ne 'installer') {
+            if ($version.version -ne $release.version -or $version.package -ne 'installer' -or
+                $version.repository -ne $release.repository -or $version.channel -ne $release.channel) {
               throw 'Installed About version differs from package metadata.'
             }
+            $config = Invoke-RestMethod -Uri 'http://127.0.0.1:5000/settings' -TimeoutSec 30
+            if ($null -eq $config.blocked_models -or @($config.blocked_models.PSObject.Properties).Count) {
+              throw 'An installed model could not be loaded.'
+            }
+            foreach ($kind in 'detection','exclusion_mask','tracking') {
+              $selected = $config.settings.active_models.$kind
+              if (-not $selected -or (Join-Path $models "$kind/$selected.pt.zip") -notin $modelPaths) {
+                throw "No approved active model for $kind."
+              }
+            }
+            if ($config.settings.tracking_sampling_mode -ne 'legacy' -or
+                $config.settings.tracking_exclusion_policy -ne 'first') { throw 'Tracking defaults changed.' }
+            Assert-Preserved
+          }
+          $applicationProcess = Start-Process -FilePath $application -WorkingDirectory $env:TEMP -PassThru
+          try {
+            Wait-ForBackend $applicationProcess
+            Assert-Ready
             $page = Invoke-WebRequest -Uri 'http://127.0.0.1:5000/' -UseBasicParsing -TimeoutSec 10
             if ($page.StatusCode -ne 200 -or $page.Content -notmatch 'RootDetector') {
               throw 'Installed browser UI did not load.'
             }
-            $modelPaths = @()
-            Get-Content (Join-Path $installed 'models\pretrained_models.txt') | ForEach-Object {
-              if (-not $_.Trim() -or $_.Trim().StartsWith('#')) { return }
-              $entry = $_ -split ' : '
-              if ($entry.Count -ne 3) { throw 'Packaged model manifest lacks SHA-256.' }
-              $modelPath = Join-Path $models $entry[0]
-              if (-not (Test-Path $modelPath)) { throw "First launch did not download $($entry[0])." }
-              $hash = (Get-FileHash -Algorithm SHA256 $modelPath).Hash.ToLowerInvariant()
-              if ($hash -ne $entry[2].ToLowerInvariant()) { throw "First-launch model checksum mismatch: $($entry[0])." }
-              $modelPaths += $modelPath
-            }
-            if ($modelPaths.Count -ne 5) { throw 'Unexpected number of verified first-launch models.' }
             $blockedUpgrade = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru
             if (-not $blockedUpgrade.WaitForExit(30000)) {
               Stop-Process -Id $blockedUpgrade.Id -Force
@@ -156,6 +198,13 @@ jobs:
           }
           python tests/acceptance/installer_lifecycle.py --installer $installer --installed $installed --data $data
           if ($LASTEXITCODE -ne 0) { throw 'Session-independent installer lifecycle test failed.' }
+          # Disposable clean profile only. Never run on an existing installation.
+          foreach ($relative in 'settings.json','models\detection\ci-custom.pt.zip','exports\ci-results.zip') {
+            $path = Join-Path $data $relative
+            [IO.Directory]::CreateDirectory((Split-Path $path)) | Out-Null
+            [IO.File]::WriteAllText($path, '{"use_gpu":false,"too_many_roots":90000}')
+            $expected.Add($path, (Get-FileHash $path).Hash)
+          }
           $obsoleteRuntimeFile = Join-Path $installed 'main\torch\lib\obsolete-runtime-test.dll'
           'obsolete runtime test fixture' | Set-Content $obsoleteRuntimeFile
           $upgrade = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
@@ -163,17 +212,33 @@ jobs:
           if (Test-Path $obsoleteRuntimeFile) { throw 'Upgrade retained obsolete runtime libraries.' }
           & $application --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw 'Upgraded runtime failed integrity/startup check.' }
-          if (-not (Test-Path $modelPaths[0])) { throw 'Upgrade removed downloaded user models.' }
+          Assert-Preserved
+          # Repair a missing and a damaged cache entry from the installed bundle offline.
+          Move-Item -LiteralPath $modelPaths[0] -Destination (Join-Path $env:RUNNER_TEMP 'ci-model-original')
+          [IO.File]::WriteAllText($modelPaths[1], 'damaged')
+          $applicationProcess = Start-Process -FilePath $application -WorkingDirectory $env:TEMP -PassThru
+          try {
+            Wait-ForBackend $applicationProcess
+            Assert-Ready
+            $config = Invoke-RestMethod -Uri 'http://127.0.0.1:5000/settings' -TimeoutSec 30
+            if ($config.settings.too_many_roots -ne 90000 -or
+                'ci-custom.pt.zip' -notin $config.pending_models.filename) {
+              throw 'Upgraded profile settings or untrusted custom model were not preserved.'
+            }
+          } finally {
+            if (-not $applicationProcess.HasExited) { Stop-Process -Id $applicationProcess.Id -Force }
+            $applicationProcess.WaitForExit()
+          }
           $uninstaller = Get-ChildItem -Path $installed -Filter 'unins*.exe' | Select-Object -First 1
           if (-not $uninstaller) { throw 'Uninstaller is missing.' }
           $process = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Uninstaller failed: $($process.ExitCode)" }
           for ($attempt = 0; $attempt -lt 30 -and (Test-Path $application); $attempt++) { Start-Sleep -Seconds 1 }
           if (Test-Path $application) { throw 'Uninstall left the application executable behind.' }
-          if (-not (Test-Path $modelPaths[0])) { throw 'Uninstall removed downloaded user models.' }
+          Assert-Preserved
       - uses: actions/upload-artifact@v6
         with:
-          name: RootDetector-Windows-installer-preview
+          name: ${{ steps.package.outputs.name }}
           path: |
             builds/RootDetector-Windows-Setup.exe
             builds/RootDetector-Windows-Setup.sha256

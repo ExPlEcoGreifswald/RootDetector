@@ -2,10 +2,26 @@ import base.backend.cli as base_cli
 
 import os, argparse, glob, pathlib, zipfile, sys
 import backend.settings
+import backend.model_trust
+from backend.security import ValidationError
 import backend.training
 import backend.evaluation
 import backend.root_detection
 from base.backend.app import get_cache_path, setup_cache
+
+
+def _settings():
+    if os.environ.get('ROOTDETECTOR_INSTALLED') == '1':
+        backend.settings.ensure_pretrained_models()
+    return backend.settings.Settings()
+
+
+def _select_model(settings, kind, path, digest):
+    model = settings.load_modelfile(path, explicit_digest=digest)
+    settings.models[kind] = model
+    settings.active_models[kind] = backend.model_trust.model_name(path.name)
+    settings.blocked_models.pop(kind, None)
+    return model
 
 
 class CLI(base_cli.CLI):
@@ -19,6 +35,9 @@ class CLI(base_cli.CLI):
         )
         parser.add_argument('--exclusionmask_model', type=pathlib.Path,
                             help='Path to model file (default: last used)')
+        parser.add_argument('--model-sha256', help='Trusted SHA-256 for an external --model (can execute code)')
+        parser.add_argument('--exclusionmask-model-sha256',
+                            help='Trusted SHA-256 for an external --exclusionmask_model (can execute code)')
 
         group = parser.add_mutually_exclusive_group(required=False)
         group.add_argument('--process',  action='store_true',
@@ -92,27 +111,17 @@ class CLI(base_cli.CLI):
             print('Could not find any files', file=sys.stderr)
             return 1
 
-        settings = backend.settings.Settings()
-        setup_cache(get_cache_path())
-
+        settings = _settings()
         if args.model:
-            #TODO: code duplication
-            modelpath = args.model.as_posix()
-            if not os.path.exists(modelpath):
-                print(f'[ERROR] File "{modelpath}" does not exist')
-                return 1
-            model = settings.load_modelfile(modelpath)
-            settings.models['detection'] = model
+            _select_model(settings, 'detection', args.model, args.model_sha256)
         if args.exclusionmask_model:
-            #TODO: code duplication
-            modelpath = args.exclusionmask_model.as_posix()
-            if not os.path.exists(modelpath):
-                print(f'[ERROR] File "{modelpath}" does not exist')
-                return 1
-            model = settings.load_modelfile(modelpath)
-            settings.models['exclusion_mask'] = model
+            _select_model(settings, 'exclusion_mask', args.exclusionmask_model, args.exclusionmask_model_sha256)
 
         settings.exmask_enabled = not args.no_exclusionmask
+        blocked = getattr(settings, 'blocked_models', {})
+        if 'detection' in blocked or (settings.exmask_enabled and 'exclusion_mask' in blocked):
+            raise ValidationError('Review the selected models in Settings or supply a trusted model.')
+        setup_cache(get_cache_path())
 
         print(f'Processing {len(inputfiles)} files')
         results = []
@@ -187,7 +196,7 @@ class CLI(base_cli.CLI):
             print('Could not find any matching files')
             return 1
         
-        settings = backend.settings.Settings()
+        settings = _settings()
         setup_cache(get_cache_path())
 
         if args.model and args.exclusionmask_model:
@@ -195,22 +204,19 @@ class CLI(base_cli.CLI):
             print('[ERROR] Please specify either --model or --exclusionmask_model')
             return 1
         elif args.model:
-            modelpath = args.model.as_posix()
+            modelpath = args.model
+            digest = args.model_sha256
             modeltype = 'detection'
         elif args.exclusionmask_model:
-            modelpath = args.exclusionmask_model.as_posix()
+            modelpath = args.exclusionmask_model
+            digest = args.exclusionmask_model_sha256
             modeltype = 'exclusion_mask'
         else:
             #none specified
             print('[ERROR] Please specify either --model or --exclusionmask_model')
             return 1
         
-        if not os.path.exists(modelpath):
-            print(f'[ERROR] File "{modelpath}" does not exist')
-            return 1
-        
-        model = settings.load_modelfile(modelpath)
-        settings.models[modeltype] = model
+        model = _select_model(settings, modeltype, modelpath, digest)
 
         print(f'Found {len(file_pairs)} input files and annotations.')
         options = {
@@ -245,7 +251,11 @@ class CLI(base_cli.CLI):
     def run(cls):
         args = cls.create_parser().parse_args()
         if args.evaluate or args.process or args.training:
-            result = cls.process_cli_args(args)
+            try:
+                result = cls.process_cli_args(args)
+            except ValidationError as error:
+                print('[ERROR] {}'.format(error), file=sys.stderr)
+                return 1
             return int(result) if result is not None else 1
         return None
 

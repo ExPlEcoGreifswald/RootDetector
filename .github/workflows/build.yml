@@ -72,14 +72,15 @@ jobs:
         run: |
           $archives = @(Get-ChildItem builds/*_DigIT_RootDetector.zip)
           if ($archives.Count -ne 1) { throw 'Expected one complete portable archive.' }
+          if ($archives[0].Length -ge 2GB) { throw 'The portable ZIP exceeds the GitHub release asset limit.' }
           $output = 'builds/RootDetector-Windows-portable.zip'
           Copy-Item $archives[0].FullName $output
           $hash = (Get-FileHash -Algorithm SHA256 $output).Hash.ToLowerInvariant()
           [System.IO.File]::WriteAllText((Join-Path $PWD 'builds/RootDetector-Windows-portable.sha256'), "$hash  RootDetector-Windows-portable.zip`n", [System.Text.Encoding]::ASCII)
           python -c "import pathlib; data=pathlib.Path('builds/RootDetector-Windows-portable.sha256').read_bytes(); assert data.endswith(b'\n') and b'\r' not in data"
           if ($LASTEXITCODE -ne 0) { throw 'Portable checksum file must use LF line endings.' }
-          python -c "import json,zipfile; z=zipfile.ZipFile('builds/RootDetector-Windows-portable.zip'); m=json.loads(z.read('release.json')); assert m==json.load(open('release.json'))"
-          if ($LASTEXITCODE -ne 0) { throw 'Portable archive version differs from source.' }
+          python -c "from package_assets import check_portable_zip; check_portable_zip('builds/RootDetector-Windows-portable.zip')"
+          if ($LASTEXITCODE -ne 0) { throw 'Portable archive content check failed.' }
 
       - name: Archive binaries
         uses: actions/upload-artifact@v6

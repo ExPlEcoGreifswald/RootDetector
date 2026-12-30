@@ -14,3 +14,4 @@ venv*
 .playwright-cli/
 .local-notes/
 /settings.json
+/trusted-models.json
