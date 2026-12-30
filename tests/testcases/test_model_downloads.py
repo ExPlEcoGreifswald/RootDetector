@@ -39,6 +39,7 @@ def test_model_fetch_and_validation_use_declared_checksum(tmp_path, monkeypatch)
         settings.validate_pretrained_models()
     settings.ensure_pretrained_models()
     assert destination.read_bytes() == source_data
+    assert [p.read_bytes() for p in destination.parent.glob('*.unverified')] == [b'corrupt']
     settings.validate_pretrained_models()
 
 
@@ -81,13 +82,30 @@ def test_installed_first_start_and_local_repair(offline_model):
     custom.write_bytes(b'never overwrite')
     settings.ensure_pretrained_models()
     assert destination.read_bytes() == b'original'
+    assert not list(destination.parent.glob('*.unverified'))
     destination.write_bytes(b'truncated')
     settings.ensure_pretrained_models()
     assert destination.read_bytes() == b'original'
     assert custom.read_bytes() == b'never overwrite'
     bundled.unlink()
     settings.ensure_pretrained_models()  # A valid existing copy needs no repair.
+    assert [p.read_bytes() for p in destination.parent.glob('*.unverified')] == [b'truncated']
     settings.validate_pretrained_models()
+
+
+def test_offline_repair_preserves_prior_weights_on_backup_failure(offline_model, monkeypatch):
+    _, destination = offline_model
+    destination.parent.mkdir(parents=True)
+    destination.write_bytes(b'local trained weights')
+
+    def no_space(*args):
+        raise OSError('Disk full')
+
+    monkeypatch.setattr(settings.shutil, 'copyfileobj', no_space)
+    with pytest.raises(RuntimeError, match='Disk full'):
+        settings.ensure_pretrained_models()
+    assert destination.read_bytes() == b'local trained weights'
+    assert list(destination.parent.iterdir()) == [destination]
 
 
 @pytest.mark.parametrize('bad_source', ['missing', 'changed', 'oversized'])
@@ -105,6 +123,7 @@ def test_failed_repair_keeps_previous_file(offline_model, monkeypatch, bad_sourc
         settings.ensure_pretrained_models()
     assert destination.read_bytes() == b'previous'
     assert not list(destination.parent.glob('*.download'))
+    assert not list(destination.parent.glob('*.unverified'))
 
 
 @pytest.mark.parametrize('linked', ['models', 'detection', 'reference.pt.zip'])

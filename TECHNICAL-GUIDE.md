@@ -98,6 +98,8 @@ The [models-v1 release](https://github.com/ExPlEcoGreifswald/RootDetector/releas
 
 Setup carries the five approved packages in its program directory. First launch copies missing or invalid official models from there into the per-user model directory, verifies each staged file and atomically installs it. No network fallback is used by Setup. If both copies are bad, reinstall. Portable builds and source checkouts fetch missing or invalid files; prefetch explicitly for CI. Do not copy entire workstation model directories into packages.
 
+Older versions could save trained weights under an official filename. Before replacing a mismatched file, RC9 preserves it alongside the replacement with a unique `.unverified` suffix. The app does not load or bundle these backups. Repair stops if the copy fails. Recover only known, trusted files under a distinct model name and review them in Settings.
+
 ## Docker Development
 
 ```bash
@@ -265,7 +267,7 @@ Artifacts are written under `builds/`. Setup uses a separate CUDA-enabled enviro
 
 ## Fork Workflow
 
-`origin` should point to `YohannesTesfay/Root-Detector`; `upstream` should fetch from `ExPlEcoGreifswald/RootDetector` and remain push-disabled.
+Use your own fork as `origin`. Fetch from `ExPlEcoGreifswald/RootDetector` as `upstream` and leave upstream pushes disabled. Resolve diverged histories through a reviewed pull request rather than forcing an update.
 
 ```bash
 git fetch upstream
@@ -287,4 +289,4 @@ Keep commits focused and explicitly mention changes to the model manifest, gener
 - The application is a trusted local desktop service, not a hardened multi-user server.
 - Signed Windows installation, macOS/Linux distributables, accessibility, and dependency modernization remain open roadmap work.
 
-See [IMPROVEMENT-PLAN.md](IMPROVEMENT-PLAN.md) for the active technical and interface roadmap. The completed core-automation plan remains available in Git history rather than the current documentation set.
+Report reproducible problems in [ExPlEco issues](https://github.com/ExPlEcoGreifswald/RootDetector/issues). Include package and version, operating system, device mode and steps to reproduce. Do not post private images or unredacted logs.

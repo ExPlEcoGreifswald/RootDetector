@@ -30,6 +30,8 @@ The Windows package is currently unsigned, so Windows may show a security warnin
 
 **Updating:** save your results and close Root Detector first. For RC8 or earlier, download the new package manually from ExPlEco. From RC9, choose **About → Check for updates** to find compatible ExPlEco releases. Nothing installs automatically. Run Setup again to keep settings and local models, or extract a new portable ZIP into a separate folder. Retain the old copy until your work is verified.
 
+If you saved your own model under a reference model’s name, keep a separate copy before upgrading. RC9 restores the official model and keeps any differing file as an inactive `.unverified` backup. See [model recovery](TECHNICAL-GUIDE.md#runtime-and-model-distribution) before using it again.
+
 Only use model files from a trusted source: model packages can contain executable code. Images and result archives are data and should be imported through the app, not copied into its models folder.
 
 ## Prepare Your Images

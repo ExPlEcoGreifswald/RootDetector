@@ -1,9 +1,19 @@
-from base.backend.settings import Settings as BaseSettings
+import hashlib
 import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
 import typing as tp
+import urllib.request
+
+from base.backend.app import get_models_path, path_to_main_module
+from base.backend.settings import Settings as BaseSettings
 from backend.device import get_device_status
 from backend import model_trust
 from backend.security import ValidationError
+
 
 class Settings(BaseSettings):
     exmask_enabled: bool
@@ -94,15 +104,6 @@ class Settings(BaseSettings):
         return s
 
 
-
-import hashlib
-from pathlib import Path
-import re
-import tempfile
-import urllib.request
-import os
-from base.backend.app import get_models_path, path_to_main_module
-
 # Always read the distribution manifest, never a copy in the writable model
 # directory. Pin its LF-normalized bytes independently of downloaded packages.
 DEFAULT_PRETRAINED_FILE = os.path.join(path_to_main_module(), 'models', 'pretrained_models.txt')
@@ -153,6 +154,22 @@ def validate_pretrained_models() -> None:
             'or `docker compose -f compose.core.yml run --rm model-fetch`.'.format('; '.join(problems))
         )
 
+
+def _preserve_replaced_model(destination):
+    """Older versions could save trained weights under a reference filename."""
+    backup = tempfile.NamedTemporaryFile(
+        dir=os.path.dirname(destination), prefix=os.path.basename(destination) + '.',
+        suffix='.unverified', delete=False)
+    try:
+        with backup, open(destination, 'rb') as previous:
+            shutil.copyfileobj(previous, backup)
+            backup.flush()
+            os.fsync(backup.fileno())
+    except OSError:
+        os.unlink(backup.name)
+        raise
+
+
 def _install_verified_model(source, destination, expected_hash):
     """Stream to a unique file alongside the target; never expose partial data."""
     folder = os.path.dirname(destination)
@@ -167,6 +184,10 @@ def _install_verified_model(source, destination, expected_hash):
                 output.write(block)
         if digest.hexdigest() != expected_hash:
             raise RuntimeError('Model checksum mismatch for {}.'.format(os.path.basename(destination)))
+        # A damaged download and a user's own model cannot be distinguished
+        # by a failed checksum. Keep both out of model discovery and packaging.
+        if os.path.isfile(destination):
+            _preserve_replaced_model(destination)
         os.replace(staged.name, destination)
     finally:
         if os.path.exists(staged.name):

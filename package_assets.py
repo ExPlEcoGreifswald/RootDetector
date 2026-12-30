@@ -69,8 +69,10 @@ def copy_windows_notices(output):
         for item in dist.files or ():
             if item.is_absolute() or '..' in item.parts:
                 continue
-            if not re.fullmatch(r'(?:licen[cs]es?|copying|notices?|third[-_]party[-_]notices?)(?:\.(?:txt|md|rst))?',
-                                item.name, re.IGNORECASE):
+            if not re.fullmatch(
+                    r'(?:licen[cs]es?|copying|notices?|third[-_]?party[-_]?notices?)(?:\.(?:txt|md|rst))?'
+                    r'|licen[cs]e(?:s_bundled|-[a-z0-9][a-z0-9._-]*)\.txt',
+                    item.name, re.IGNORECASE):
                 continue
             original = Path(dist.locate_file(item))
             if original.is_file():

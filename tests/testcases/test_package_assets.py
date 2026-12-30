@@ -89,6 +89,9 @@ class PackageTests(unittest.TestCase):
         class RuntimeWheel:
             version = '1.2.3'
             files = [Path('pkg.dist-info/LICENSE'), Path('pkg/NOTICE.txt'),
+                     Path('pkg/ThirdPartyNotices.txt'), Path('pkg/LICENSES_bundled.txt'),
+                     Path('pkg/LICENSE-APACHE-2.0.txt'), Path('pkg/THIRD_PARTY_NOTICES.md'),
+                     Path('pkg/LICENSE-helper.py'), Path('pkg/ThirdPartyNotices.txt.exe'),
                      Path('pkg/index.py'), Path('../COPYING')]
 
             def locate_file(wheel, item):
@@ -108,5 +111,8 @@ class PackageTests(unittest.TestCase):
             copy_windows_notices(self.root)
         notices = self.root / 'licenses'
         self.assertEqual((notices / 'Python.txt').read_bytes(), b'python notice')
-        self.assertEqual(sorted(p.name for p in notices.iterdir()),
-                         ['Python.txt', 'torch-1.2.3-1-LICENSE', 'torch-1.2.3-2-NOTICE.txt'])
+        self.assertEqual(sorted(p.name for p in notices.iterdir()), [
+            'Python.txt', 'torch-1.2.3-1-LICENSE', 'torch-1.2.3-2-NOTICE.txt',
+            'torch-1.2.3-3-ThirdPartyNotices.txt', 'torch-1.2.3-4-LICENSES_bundled.txt',
+            'torch-1.2.3-5-LICENSE-APACHE-2.0.txt', 'torch-1.2.3-6-THIRD_PARTY_NOTICES.md',
+        ])

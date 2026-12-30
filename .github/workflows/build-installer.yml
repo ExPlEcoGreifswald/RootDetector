@@ -220,6 +220,10 @@ jobs:
           try {
             Wait-ForBackend $applicationProcess
             Assert-Ready
+            $replaced = Get-Item -Path ($modelPaths[1] + '.*.unverified') -ErrorAction Stop
+            if (@($replaced).Count -ne 1 -or [IO.File]::ReadAllText($replaced.FullName) -ne 'damaged') {
+              throw 'Offline repair did not preserve the displaced model file.'
+            }
             $config = Invoke-RestMethod -Uri 'http://127.0.0.1:5000/settings' -TimeoutSec 30
             if ($config.settings.too_many_roots -ne 90000 -or
                 'ci-custom.pt.zip' -notin $config.pending_models.filename) {
