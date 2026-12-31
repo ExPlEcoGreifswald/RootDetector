@@ -19,6 +19,44 @@ const earlier = 'PD_T088_L004_17.10.18_140056_014_SS_crop.tiff';
 const later = 'PD_T088_L004_13.11.18_091057_015_SS_crop.tiff';
 const timeout = Number(process.env.ROOTDETECTOR_BROWSER_TEST_TIMEOUT_MS || 180000);
 
+async function assertManualUpdate(page) {
+    // Fixture metadata only. The test never contacts Releases or downloads code.
+    let checks = 0;
+    const url = 'https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/v0.1.0-rc.11';
+    const version = route => route.fulfill({json: {package: 'installer', version: '0.1.0-rc.10'}});
+    const check = route => {
+        checks++;
+        return route.fulfill({json: {
+            status: 'available', version: '0.1.0-rc.11', url,
+            downloads: [
+                {name: 'RootDetector-Windows-Online-Setup.exe', size: 100000000},
+                {name: 'RootDetector-Windows-Setup.exe', size: 1500000000},
+            ],
+        }});
+    };
+    await page.route('**/api/version', version);
+    await page.route('**/api/updates/check', check);
+    try {
+        await page.getByRole('link', {name: 'About Root Detector', exact: true}).click();
+        const dialog = page.locator('#updates-dialog');
+        await dialog.getByText('0.1.0-rc.10', {exact: true}).waitFor();
+        assert.equal(checks, 0);
+        assert(!await page.locator('#updates-downloads').isVisible());
+        await dialog.getByRole('button', {name: 'Check for updates'}).click();
+        await page.locator('#updates-downloads').waitFor();
+        assert.equal(checks, 1);
+        assert.equal(await page.locator('#updates-release-link').getAttribute('href'), url);
+        assert.match(await page.locator('#updates-options').innerText(), /Online Setup \(100.0 MB\)[\s\S]*Offline Setup \(1.50 GB\)/);
+        await dialog.screenshot({path: path.join(artifacts, 'update-options-fixture.png')});
+        await dialog.getByRole('button', {name: 'Close', exact: true}).click();
+        await dialog.waitFor({state: 'hidden'});
+        console.log('PASS manual update check and installer choices (simulated release metadata)');
+    } finally {
+        await page.unroute('**/api/version', version);
+        await page.unroute('**/api/updates/check', check);
+    }
+}
+
 async function run() {
     await fs.mkdir(artifacts, {recursive: true});
     const browser = await chromium.launch({headless: process.env.HEADED !== '1'});
@@ -36,6 +74,7 @@ async function run() {
         await page.waitForFunction(() => window.RootSecurity?.token && Array.isArray(window.GLOBAL?.available_models?.detection));
         await assertStartupContrast(browser);
         await assertCompactStickyControls(page);
+        await assertManualUpdate(page);
         savedSettings = await page.evaluate(() => structuredClone(GLOBAL.settings));
         const models = await page.evaluate(() => GLOBAL.available_models.detection.map(model => typeof model === 'string' ? model : model.name));
         assert(models.length >= 2, 'Install both released detection models for the model-switch case.');
@@ -52,7 +91,9 @@ async function run() {
         assert.equal(await page.evaluate(() => RootsTraining.imported_labels.size), 0, 'Restored predictions must not become training labels.');
         const imported = await downloadDetection(page, later);
         await assertDetectionArchive(page, imported, later);
-        await assertBulkRecovery(page);
+        const archive = await assertBulkRecovery(page);
+        assert.notEqual(await assertBulkRecovery(page), archive,
+            'A new export must replace the recovered ZIP, not return the previous filename');
         await page.locator('#results-input').setInputFiles(path.join(assets, earlier.replace(/\.tiff$/, '.png')));
         await waitDetection(page, earlier);
         console.log('PASS imported ZIP/plain PNG masks and detection re-export');
@@ -217,25 +258,24 @@ async function assertBulkRecovery(page) {
     await page.setViewportSize({width: 390, height: 850});
     const toolbar = page.locator('.detection-actions-menu');
     const download = toolbar.getByRole('button', {name: 'Download All'});
-    const before = await download.boundingBox();
-    let allowRequest;
-    const gate = new Promise(resolve => { allowRequest = resolve; });
-    const endpoint = '**/api/exports/detection';
-    const holdPreparation = async route => {
-        if (route.request().method() === 'POST') await gate;
-        await route.continue();
-    };
-    await page.route(endpoint, holdPreparation);
+    let filename;
     try {
-        const saved = page.waitForEvent('download');
-        await download.click();
-        const busy = toolbar.getByRole('button', {name: 'Preparing ZIP 0 of 1'});
-        await busy.waitFor();
-        assert(await busy.isDisabled());
-        const during = await busy.boundingBox();
-        assert.deepEqual(during, before, 'Download button should not move or resize while busy');
-        allowRequest();
-        const first = await saved;
+        // The click handler updates the toolbar synchronously, before awaiting
+        // the POST. Capture both states in one browser task so fast exports
+        // cannot race the measurement. Leave the POST and recovery GET intact.
+        await download.click({trial: true});
+        const [first, busy] = await Promise.all([
+            page.waitForEvent('download'),
+            download.evaluate(button => {
+                const before = button.getBoundingClientRect().toJSON();
+                button.click();
+                return {before, during: button.getBoundingClientRect().toJSON(),
+                    disabled: button.disabled, text: button.innerText.trim()};
+            }),
+        ]);
+        assert.equal(busy.text, 'Preparing ZIP 0 of 1');
+        assert(busy.disabled);
+        assert.deepEqual(busy.during, busy.before, 'Download button should not move or resize while busy');
         assert.match(first.suggestedFilename(), /^RootDetector-detection-results_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\dZ_[a-f0-9]{8}\.zip$/);
         await download.waitFor();
         await page.reload();
@@ -254,10 +294,9 @@ async function assertBulkRecovery(page) {
         await retry.press('Enter');
         const second = await retried;
         assert.equal(second.suggestedFilename(), first.suggestedFilename());
+        filename = second.suggestedFilename();
         assert.deepEqual(await fs.readFile(await second.path()), await fs.readFile(await first.path()));
     } finally {
-        allowRequest();
-        await page.unroute(endpoint, holdPreparation);
         await page.setViewportSize({width: 1440, height: 1000});
     }
     // Reload resets the in-memory selection, not the recoverable ZIP.
@@ -266,6 +305,7 @@ async function assertBulkRecovery(page) {
     await page.locator('#results-input').setInputFiles(path.join(assets, later + '.results.zip'));
     await waitDetection(page, later);
     console.log('PASS compact bulk export and keyboard ZIP recovery after reload');
+    return filename;
 }
 
 async function downloadDetection(page, name) {

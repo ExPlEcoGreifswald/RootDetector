@@ -78,7 +78,7 @@ The default **Original sampling** retains the stored `legacy` value and matcher 
 | `docker/core/` | Reproducible Python 3.7 CPU test/application image |
 | `build.py` | PyInstaller release builder |
 | `.github/workflows/build.yml` | Manually dispatched Windows binary build |
-| `.github/workflows/build-installer.yml` | Build and verify the per-user offline installer |
+| `.github/workflows/build-installer.yml` | Build and verify per-user online and offline installers |
 
 Do not edit generated `static/`. Root-specific changes that must be committed atomically belong in this repository rather than as an uncommitted change inside `base/`.
 
@@ -86,7 +86,15 @@ Do not edit generated `static/`. Root-specific changes that must be committed at
 
 The reference stack is Python 3.7 with PyTorch 1.10.1 and TorchVision 0.11.2. This legacy environment is not compatible with the host's current Python 3.14 installation, so Docker is the recommended local baseline.
 
-The installer candidate uses a separate PyInstaller build with bundled PyTorch 1.10.1/CUDA 11.3 libraries supporting both CPU and compatible NVIDIA GPUs. Install `requirements-runtime-windows.txt` after the normal requirements for that build. The build compares every packaged Torch DLL with the build environment and writes a runtime integrity manifest; startup verifies it before loading Torch. The portable ZIP retains automatic first-launch CPU/CUDA library selection, with pinned wheel SHA-256 verification, bounded streaming, staged replacement, and offline integrity checks. Moving a portable folder initialized with CPU libraries to a GPU machine requires fresh runtime provisioning; the installer already contains both capabilities. An unavailable requested GPU raises an actionable error instead of silently changing the run to CPU.
+RC10 separates the application version, PyTorch runtime variant and reference model set. The build excludes development-only Torch `.lib` files, not runtime DLLs. Startup validates the installed library inventory before loading Torch. An unavailable requested GPU still raises an error rather than silently switching inference to CPU.
+
+- **Offline Setup** bundles the CUDA 11.3 runtime (also supports CPU) and all five models. Each packaged Torch DLL is checked against the pinned wheel.
+- **Online Setup** embeds the app, a standalone verifier and its build-time component catalog. Auto selection preserves the installed runtime, or checks for NVIDIA hardware on a fresh machine. Select CPU or CPU + NVIDIA explicitly in Setup to change it. Command-line options: `/RUNTIME=auto`, `/RUNTIME=cpu`, `/RUNTIME=cu113`. Only this package creates `ONLINE-MODE.txt`, allowing a CPU-only installation.
+- **Portable ZIP** uses first-launch provisioning. Moving a CPU-initialized portable folder to a GPU machine requires fresh provisioning. Use a new folder for upgrades.
+
+Online Setup hashes program files against its embedded catalog, not the user's model cache. It copies matching bytes to temporary staging. A missing or mismatched runtime library requires the entire pinned PyTorch wheel, not a binary patch. Models download individually from the approved release. Changes to a known reference set require explicit confirmation; silent Setup declines them. CPU-only or app-only updates need no separate component downloads if every required file matches. Temporary space must still cover staging, the installed copy and any downloaded wheel.
+
+Failed downloads stop before program replacement. Setup moves the old Torch library folder aside during installation and attempts restoration on failure. If maintenance is interrupted and `main/torch/lib.previous` or `lib.incomplete` remains, preserve these folders and review the installer log before retrying. This is not a full application rollback. Keep the previous installer and back up your data.
 
 The installer's `INSTALL-MODE.txt` marker activates `%LOCALAPPDATA%\RootDetector` for settings, reference and locally trained models, logs, and working cache before backend imports. A per-user lock prevents a second installed copy from clearing the first copy's working cache. Setup and uninstall hold exclusive access to that same lock file while changing program files, blocking active applications across Windows sessions (including SSH/RDP) and preventing application startup during maintenance. The older session-local application mutex remains an additional guard. Setup releases the file lock after installation changes finish and before its optional postinstall launch; failed/cancelled maintenance and process exits release the handle without deleting user data. Program files remain under `%LOCALAPPDATA%\Programs\RootDetector`; uninstall does not remove the user-data directory. Upgrades replace the packaged Torch DLL directory to avoid retaining obsolete libraries. The portable ZIP has no marker and retains its existing in-folder behavior. Windows CPU/GPU, installation, and upgrade acceptance must pass on the exact artifacts before release.
 
@@ -96,7 +104,7 @@ Evaluation rejects masks with different shapes instead of broadcasting them. A m
 
 The [models-v1 release](https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/models-v1) preserves the five RC8 packages byte-for-byte; see [MODELS.md](MODELS.md). `backend/settings.py` pins the SHA-256 of the LF-normalized UTF-8 manifest independently of the files. A new approved set requires a new release, an updated manifest, release URL and digest, a provenance update and model regression tests.
 
-Setup carries the five approved packages in its program directory. First launch copies missing or invalid official models from there into the per-user model directory, verifies each staged file and atomically installs it. No network fallback is used by Setup. If both copies are bad, reinstall. Portable builds and source checkouts fetch missing or invalid files; prefetch explicitly for CI. Do not copy entire workstation model directories into packages.
+Both installers leave all five approved packages in the program directory. First launch copies missing or invalid official models from there into the per-user model directory, verifies each staged file and atomically installs it. Installed apps do not fetch models at launch. If both copies are bad, rerun Setup. Portable builds and source checkouts fetch missing or invalid files; prefetch explicitly for CI. Do not copy entire workstation model directories into packages.
 
 Older versions could save trained weights under an official filename. Before replacing a mismatched file, RC9 preserves it alongside the replacement with a unique `.unverified` suffix. The app does not load or bundle these backups. Repair stops if the copy fails. Recover only known, trusted files under a distinct model name and review them in Settings.
 
@@ -248,8 +256,8 @@ The PyTorch-library downloader verifies pinned wheel hashes, bounds downloads/ex
 The `release/**` branch runs core/browser tests and both Windows builds. Use a draft fork PR and verify the exact commit before promotion. Actions artifacts are temporary; **Build Windows Binaries** produces the portable ZIP, and **Build Windows Installer** produces Setup. Preview installers use the artifact suffix `-preview`.
 
 1. Test a fresh recursive checkout. Check the pinned [DigIT-Base-UI](https://github.com/ExPlEcoGreifswald/DigIT-Base-UI) revision and model hashes. Run the core, real-model, browser and packaging tests.
-2. Check both package digests, `release.json` and `BUILD-INFO.txt`. Qualify clean offline Setup, guarded in-place upgrade, data preservation, portable provisioning, CPU/CUDA, reviewed-label training and a real WebView2 Save. Check archive contents, statistics, CRC and restart recovery.
-3. After fork acceptance and upstream review, build the exact approved ExPlEco release commit with matching version and channel. Repeat final artifact tests. Draft a release containing `RootDetector-Windows-Setup.exe`, `RootDetector-Windows-portable.zip` and both SHA-256 files. Never include researcher data or settings.
+2. Verify all three package digests, `release.json` and `BUILD-INFO.txt`. Test clean online and offline Setup, RC9 migration, offline reuse, interrupted downloads, CPU/CUDA switching, guarded upgrade, data preservation, portable provisioning, reviewed-label training and a real WebView2 Save. Check archive contents, statistics, CRC and restart recovery.
+3. After fork acceptance and upstream review, build the exact approved ExPlEco release commit with matching version and channel. Repeat final artifact tests. Draft a release containing `RootDetector-Windows-Online-Setup.exe`, `RootDetector-Windows-Setup.exe`, `RootDetector-Windows-portable.zip` and matching SHA-256 files. Never include researcher data or settings.
 4. Use a matching tag such as `v0.1.0` for stable releases. Mark release candidates as prereleases. After approval, publish, check anonymous downloads and verify discovery from an earlier version.
 
 **About → Check for updates** reads up to 20 published ExPlEco releases on demand. Only matching version/channel tags with a nonempty uploaded package qualify. Stable builds ignore previews. Model releases, historic calendar tags and drafts are excluded. The app only opens the release page. RC8 still checks the fork and needs a one-time manual upgrade. Keep `release.json`, `backend/release.py`, the browser link validator and related tests in sync.
@@ -263,7 +271,7 @@ python fetch_pretrained_models.py
 python build.py --zip --prune-torchlibs
 ```
 
-Artifacts are written under `builds/`. Setup uses a separate CUDA-enabled environment and `python build.py --installer-payload`, followed by Inno Setup; see the installer workflow. Only complete packages are produced.
+For Setup, follow the installer workflow on a clean Windows x64 checkout. Run `python component_catalog.py fetch-wheels`, build `python build.py --online-payload` with the CPU dependencies, switch Torch and TorchVision to the pinned CUDA builds in `requirements-runtime-windows.txt`, then run `python build.py --installer-payload --component-catalog`. This checks provenance, adds notices, validates DLLs and generates the catalog. Only then compile `packaging/windows/RootDetector.iss` with Inno Setup twice (with and without `/DOnline`, passing `/DAppVersion` from `release.json`). Compare `builds/*-sizes.json`, catalog sizes, compiled EXE sizes and job timings separately. The catalog is embedded, not a remotely mutable feed.
 
 ## Fork Workflow
 

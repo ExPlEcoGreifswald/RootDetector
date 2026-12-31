@@ -1,7 +1,17 @@
 ; Per-user Windows package. User data in LOCALAPPDATA\RootDetector is retained
 ; on upgrade and uninstall. Compile with ISCC.exe after build.py --installer-payload.
 #ifndef SourceDir
+#ifdef Online
+  #define SourceDir "..\..\builds\RootDetector-Windows-online-payload"
+#else
   #define SourceDir "..\..\builds\RootDetector-Windows-installer-payload"
+#endif
+#endif
+#ifndef HelperDir
+  #define HelperDir "..\..\builds\RootDetector-Windows-component-helper"
+#endif
+#ifndef CatalogPath
+  #define CatalogPath "..\..\builds\RootDetector-Windows-components.json"
 #endif
 #ifndef AppVersion
   #define AppVersion "0.0.0-dev"
@@ -19,8 +29,15 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\..\builds
+#ifdef Online
+OutputBaseFilename=RootDetector-Windows-Online-Setup
+Compression=lzma2/normal
+#else
 OutputBaseFilename=RootDetector-Windows-Setup
-Compression=lzma2
+; Keep RC9's compression level for the large GPU payload. Using normal here
+; made the offline download larger even after removing build libraries.
+Compression=lzma2/max
+#endif
 SolidCompression=yes
 SetupIconFile=RootDetector.ico
 UninstallDisplayIcon={app}\RootDetector.exe
@@ -32,12 +49,14 @@ RestartApplications=no
 Type: files; Name: "{autoprograms}\RootDetector.lnk"
 Type: files; Name: "{autoprograms}\RootDetector (browser fallback).lnk"
 Type: files; Name: "{autodesktop}\RootDetector.lnk"
-; AppMutex refuses upgrades while RootDetector is running. Replace only the
-; packaged DLL set so obsolete CPU/CUDA files cannot survive an upgrade and
-; conflict with the new runtime manifest. User models/cache are outside {app}.
-Type: filesandordirs; Name: "{app}\main\torch\lib"
 
 [Files]
+#ifdef Online
+; Extract the pinned helper and catalog before Setup touches the installation.
+Source: "{#HelperDir}\*"; DestDir: "{tmp}\rdtools"; Flags: dontcopy noencryption recursesubdirs
+Source: "{#CatalogPath}"; DestDir: "{tmp}\rdtools"; DestName: "components.json"; Flags: dontcopy noencryption
+Source: "{tmp}\components\*"; DestDir: "{app}"; Flags: external recursesubdirs ignoreversion
+#endif
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
@@ -58,6 +77,12 @@ const
 var
   LifecycleHandle: Integer;
   LifecycleAcquired: Boolean;
+  OldRuntime: String;
+  RuntimeDir: String;
+
+#ifdef Online
+#include "Online.iss"
+#endif
 
 function OpenLifecycleFile(FileName: String; DesiredAccess, ShareMode: Cardinal;
   SecurityAttributes: Integer; CreationDisposition, FlagsAndAttributes: Cardinal;
@@ -124,11 +149,49 @@ begin
     SuppressibleMsgBox(LockError, mbError, MB_OK, IDOK);
 end;
 
+function Attributes(Path: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+procedure RetireRuntime;
+var
+  Backup, Parent: String;
+begin
+  RuntimeDir := ExpandConstant('{app}\main\torch\lib');
+  Backup := RuntimeDir + '.previous';
+  if DirExists(Backup) or DirExists(RuntimeDir + '.incomplete') then
+    RaiseException('A previous runtime backup exists in main\torch. Keep that folder and check the previous installation before retrying.');
+  Parent := RuntimeDir;
+  while Length(Parent) >= Length(ExpandConstant('{app}')) do begin
+    if DirExists(Parent) and ((Attributes(Parent) and $400) <> 0) then
+      RaiseException('Choose an installation folder without linked runtime directories.');
+    if ExtractFileDir(Parent) = Parent then Break;
+    Parent := ExtractFileDir(Parent);
+  end;
+  if not DirExists(RuntimeDir) then Exit;
+  if not FileExists(ExpandConstant('{app}\INSTALL-MODE.txt')) or
+     not FileExists(ExpandConstant('{app}\RootDetector.exe')) then
+    RaiseException('The existing runtime cannot be identified. Choose a separate program folder.');
+  if not RenameFile(RuntimeDir, Backup) then
+    RaiseException('Cannot move the current runtime. Close Root Detector and retry.');
+  OldRuntime := Backup;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  { No installed runtime is moved until the entire download is verified. }
+  if CurStep = ssInstall then RetireRuntime;
   { All install mutations are complete. Release before the optional
     postinstall launch on the Completed page. }
   if CurStep = ssPostInstall then begin
+    if OldRuntime <> '' then begin
+      { Only the flat, managed library folder. Never recurse into user folders. }
+      if not DelTree(OldRuntime, True, True, False) then
+        Log('Previous runtime could not be completely removed: ' + OldRuntime);
+      OldRuntime := '';
+    end;
+#ifndef Online
+    DeleteFile(ExpandConstant('{app}\ONLINE-MODE.txt'));
+#endif
     ReleaseLifecycleLock;
     if not WebView2Installed then
       SuppressibleMsgBox(
@@ -141,6 +204,12 @@ end;
 
 procedure DeinitializeSetup;
 begin
+  if OldRuntime <> '' then begin
+    if DirExists(RuntimeDir) and not RemoveDir(RuntimeDir) then
+      RenameFile(RuntimeDir, RuntimeDir + '.incomplete');
+    if not RenameFile(OldRuntime, RuntimeDir) then
+      Log('Runtime recovery needed. Retained the original at ' + OldRuntime);
+  end;
   { Also releases after cancellation or failed installation. }
   ReleaseLifecycleLock;
 end;

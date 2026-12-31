@@ -1,7 +1,7 @@
 RootSecurity = class {
     static token = undefined
     static limits = undefined
-    static asset_schema = 'rootdetector-web-app-rc9-1'
+    static asset_schema = 'rootdetector-web-app-rc10-1'
 
     static async initialize(){
         const session = await $.get('/api/session')

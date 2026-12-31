@@ -2,6 +2,7 @@ import subprocess
 import sys
 import hashlib
 import io
+import urllib.request
 import zipfile
 
 import pytest
@@ -17,7 +18,7 @@ def test_nvidia_detection_prefers_nvidia_smi(monkeypatch):
         calls.append(command)
         return b'NVIDIA GeForce RTX 3080\r\n'
 
-    monkeypatch.setattr(startup.subprocess, 'check_output', check_output)
+    monkeypatch.setattr(subprocess, 'check_output', check_output)
 
     assert startup.is_nvidia_gpu_present() is True
     assert calls == [[
@@ -37,7 +38,7 @@ def test_nvidia_detection_uses_powershell_when_wmic_is_unavailable(monkeypatch):
             raise OSError('nvidia-smi is not on PATH')
         return b'NVIDIA GeForce RTX 3080\r\n'
 
-    monkeypatch.setattr(startup.subprocess, 'check_output', check_output)
+    monkeypatch.setattr(subprocess, 'check_output', check_output)
 
     assert startup.is_nvidia_gpu_present() is True
     assert [command[0] for command in calls] == ['nvidia-smi', 'powershell']
@@ -47,7 +48,7 @@ def test_nvidia_detection_falls_back_to_cpu_when_probes_fail(monkeypatch):
     def check_output(_command, **_kwargs):
         raise subprocess.CalledProcessError(1, 'probe')
 
-    monkeypatch.setattr(startup.subprocess, 'check_output', check_output)
+    monkeypatch.setattr(subprocess, 'check_output', check_output)
 
     assert startup.is_nvidia_gpu_present() is False
     assert startup.guess_torch_url() == startup.WHEEL_URLS['torch==1.10.1+cpu']
@@ -85,13 +86,13 @@ def fake_wheel(monkeypatch, variant='cpu', extra=None):
     raw = content.getvalue()
     monkeypatch.setattr(startup, 'guess_torch_url', lambda: startup.WHEEL_URLS['torch==1.10.1+' + variant])
     monkeypatch.setitem(startup.WHEEL_SHA256, variant, hashlib.sha256(raw).hexdigest())
-    monkeypatch.setattr(startup.urllib.request, 'urlopen', lambda *_args, **_kwargs: io.BytesIO(raw))
+    monkeypatch.setattr(urllib.request, 'urlopen', lambda *_args, **_kwargs: io.BytesIO(raw))
     return raw
 
 
 @pytest.mark.parametrize('variant', ['cpu', 'cu113'])
 def test_portable_download_verified_runtime_and_offline_relaunch(tmp_path, monkeypatch, variant):
-    fake_wheel(monkeypatch, variant)
+    fake_wheel(monkeypatch, variant, extra={'torch/lib/dnnl.lib': b'build-only library'})
     executable = tmp_path / 'main' / 'main.exe'
     executable.parent.mkdir()
     monkeypatch.setattr(sys, 'platform', 'win32')
@@ -103,11 +104,12 @@ def test_portable_download_verified_runtime_and_offline_relaunch(tmp_path, monke
     startup.ensure_torch()
     libraries = executable.parent / 'torch' / 'lib'
     assert validate_runtime(str(libraries))['variant'] == variant
+    assert not (libraries / 'dnnl.lib').exists()
 
     def no_network(*_args, **_kwargs):
         raise AssertionError('Offline relaunch must not download runtime libraries.')
 
-    monkeypatch.setattr(startup.urllib.request, 'urlopen', no_network)
+    monkeypatch.setattr(urllib.request, 'urlopen', no_network)
     startup.ensure_torch()
 
 
@@ -152,7 +154,7 @@ def test_interrupted_download_is_cleanly_retryable(tmp_path, monkeypatch):
                 raise OSError('Connection interrupted')
             return super().read(5)
 
-    monkeypatch.setattr(startup.urllib.request, 'urlopen',
+    monkeypatch.setattr(urllib.request, 'urlopen',
                         lambda *_args, **_kwargs: InterruptedDownload(raw))
     with pytest.raises(OSError, match='Connection interrupted'):
         startup.download_and_extract_pytorch_libs(str(tmp_path))
@@ -192,6 +194,11 @@ def test_installed_runtime_rejects_cpu_only_bundle_without_downloading(tmp_path,
     monkeypatch.setattr(sys, 'argv', [str(executable)])
     monkeypatch.setattr(sys, 'executable', str(executable))
     monkeypatch.setenv('ROOTDETECTOR_INSTALLED', '1')
+    with pytest.raises(RuntimeError, match='Reinstall Root Detector'):
+        startup.ensure_torch()
+    (tmp_path / 'ONLINE-MODE.txt').write_text('Components managed by Setup.')
+    startup.ensure_torch()
+    (libraries / 'torch_cpu.dll').write_bytes(b'damaged')
     with pytest.raises(RuntimeError, match='Reinstall Root Detector'):
         startup.ensure_torch()
 

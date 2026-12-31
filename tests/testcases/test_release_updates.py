@@ -72,6 +72,7 @@ def test_preview_finds_newest_complete_published_release():
              published('v0.1.0'), published('v0.2.0-rc.1', prerelease=True)]
     found = release.find_update(info, open_url=response_for(items))
     assert found == {'status': 'available', 'version': '0.2.0-rc.1',
+                     'downloads': [{'name': release.PORTABLE_ASSET, 'size': 100}],
                      'url': 'https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/v0.2.0-rc.1'}
 
 
@@ -84,8 +85,54 @@ def test_preview_can_move_to_stable_and_ignores_non_app_releases():
     items.extend([published('v0.1.0-rc.10', prerelease=True), published('v0.2.0-rc.3')])
     assert release.find_update(info, open_url=response_for(items)) == {
         'status': 'available', 'version': '0.1.0',
+        'downloads': [{'name': release.INSTALLER_ASSET, 'size': 100}],
         'url': 'https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/v0.1.0',
     }
+
+
+def test_installed_preview_prefers_online_and_lists_actual_offline_size():
+    info = {'version': '0.1.0-rc.9', 'channel': 'preview', 'package': 'installer'}
+    candidate = published('v0.1.0-rc.10', prerelease=True)
+    candidate['assets'].append({'name': release.ONLINE_INSTALLER_ASSET, 'state': 'uploaded',
+                                'size': 90000000, 'label': 'No download required',
+                                'browser_download_url': 'https://elsewhere.example/unsafe'})
+    assert release.find_update(info, open_url=response_for([candidate])) == {
+        'status': 'available', 'version': '0.1.0-rc.10',
+        'url': 'https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/v0.1.0-rc.10',
+        'downloads': [{'name': release.ONLINE_INSTALLER_ASSET, 'size': 90000000},
+                      {'name': release.INSTALLER_ASSET, 'size': 100}],
+    }
+    for package in ('source', 'portable'):
+        selected = release.find_update(dict(info, package=package), open_url=response_for([candidate]))
+        assert selected['downloads'] == [{'name': release.PORTABLE_ASSET, 'size': 100}]
+
+
+def test_incomplete_or_ambiguous_online_installer_falls_back_to_full_setup():
+    info = {'version': '0.1.0', 'channel': 'stable', 'package': 'installer'}
+    candidate = published('v0.2.0')
+    offline = candidate['assets'][0]
+    online = dict(offline, name=release.ONLINE_INSTALLER_ASSET)
+    for invalid in [[dict(online, size=n)] for n in (False, None, '100', 0, -1, 2 ** 31)] + [
+        [dict(online, state='starter')], [online, online], [dict(online, name=online['name'] + '.tmp')],
+    ]:
+        candidate['assets'] = invalid + [offline]
+        selected = release.find_update(info, open_url=response_for([candidate]))
+        assert selected['downloads'] == [{'name': release.INSTALLER_ASSET, 'size': 100}]
+        candidate['assets'] = invalid
+        assert release.find_update(info, open_url=response_for([candidate]))['status'] == 'current'
+
+
+def test_compatible_channel_and_version_take_priority_over_package_size():
+    info = {'version': '0.1.0', 'channel': 'stable', 'package': 'installer'}
+    preview = published('v0.3.0-rc.1', prerelease=True)
+    online = published('v0.1.1')
+    preview['assets'] = online['assets'] = [
+        {'name': release.ONLINE_INSTALLER_ASSET, 'state': 'uploaded', 'size': 100}
+    ]
+    assert release.find_update(info, open_url=response_for([preview, online]))['version'] == '0.1.1'
+    assert release.find_update(info, open_url=response_for([preview, online, published('v0.2.0')]))['version'] == '0.2.0'
+    assert release.find_update(dict(info, package='portable'),
+                               open_url=response_for([preview, online]))['status'] == 'current'
 
 
 def test_malformed_and_incomplete_assets_do_not_offer_an_update():
