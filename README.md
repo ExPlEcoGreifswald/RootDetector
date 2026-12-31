@@ -101,7 +101,9 @@ Your own models remain on disk. A model file can run code. In **Settings → Rev
 
 ## Data and Privacy
 
-Image processing happens on the local computer. Root Detector does not upload research images to a cloud service. The installer includes the runtime and reference models. The portable ZIP downloads missing files. Both contact GitHub Releases when you choose **Check for updates**.
+Root Detector processes images on your computer and does not upload them to a cloud service.
+
+**Offline Setup** includes the processing libraries and all five reference models. **Online Setup** reuses verified components and downloads any that are missing or need replacing. The **portable ZIP** downloads missing components when you start the app. All versions contact GitHub Releases when you choose **Check for updates**.
 
 ## Further Documentation
 
