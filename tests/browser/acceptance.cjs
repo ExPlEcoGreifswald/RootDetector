@@ -91,7 +91,9 @@ async function run() {
         assert.equal(await page.evaluate(() => RootsTraining.imported_labels.size), 0, 'Restored predictions must not become training labels.');
         const imported = await downloadDetection(page, later);
         await assertDetectionArchive(page, imported, later);
-        await assertBulkRecovery(page);
+        const archive = await assertBulkRecovery(page);
+        assert.notEqual(await assertBulkRecovery(page), archive,
+            'A new export must replace the recovered ZIP, not return the previous filename');
         await page.locator('#results-input').setInputFiles(path.join(assets, earlier.replace(/\.tiff$/, '.png')));
         await waitDetection(page, earlier);
         console.log('PASS imported ZIP/plain PNG masks and detection re-export');
@@ -256,25 +258,24 @@ async function assertBulkRecovery(page) {
     await page.setViewportSize({width: 390, height: 850});
     const toolbar = page.locator('.detection-actions-menu');
     const download = toolbar.getByRole('button', {name: 'Download All'});
-    const before = await download.boundingBox();
-    let allowRequest;
-    const gate = new Promise(resolve => { allowRequest = resolve; });
-    const endpoint = '**/api/exports/detection';
-    const holdPreparation = async route => {
-        if (route.request().method() === 'POST') await gate;
-        await route.continue();
-    };
-    await page.route(endpoint, holdPreparation);
+    let filename;
     try {
-        const saved = page.waitForEvent('download');
-        await download.click();
-        const busy = toolbar.getByRole('button', {name: 'Preparing ZIP 0 of 1'});
-        await busy.waitFor();
-        assert(await busy.isDisabled());
-        const during = await busy.boundingBox();
-        assert.deepEqual(during, before, 'Download button should not move or resize while busy');
-        allowRequest();
-        const first = await saved;
+        // The click handler updates the toolbar synchronously, before awaiting
+        // the POST. Capture both states in one browser task so fast exports
+        // cannot race the measurement. Leave the POST and recovery GET intact.
+        await download.click({trial: true});
+        const [first, busy] = await Promise.all([
+            page.waitForEvent('download'),
+            download.evaluate(button => {
+                const before = button.getBoundingClientRect().toJSON();
+                button.click();
+                return {before, during: button.getBoundingClientRect().toJSON(),
+                    disabled: button.disabled, text: button.innerText.trim()};
+            }),
+        ]);
+        assert.equal(busy.text, 'Preparing ZIP 0 of 1');
+        assert(busy.disabled);
+        assert.deepEqual(busy.during, busy.before, 'Download button should not move or resize while busy');
         assert.match(first.suggestedFilename(), /^RootDetector-detection-results_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\dZ_[a-f0-9]{8}\.zip$/);
         await download.waitFor();
         await page.reload();
@@ -293,10 +294,9 @@ async function assertBulkRecovery(page) {
         await retry.press('Enter');
         const second = await retried;
         assert.equal(second.suggestedFilename(), first.suggestedFilename());
+        filename = second.suggestedFilename();
         assert.deepEqual(await fs.readFile(await second.path()), await fs.readFile(await first.path()));
     } finally {
-        allowRequest();
-        await page.unroute(endpoint, holdPreparation);
         await page.setViewportSize({width: 1440, height: 1000});
     }
     // Reload resets the in-memory selection, not the recoverable ZIP.
@@ -305,6 +305,7 @@ async function assertBulkRecovery(page) {
     await page.locator('#results-input').setInputFiles(path.join(assets, later + '.results.zip'));
     await waitDetection(page, later);
     console.log('PASS compact bulk export and keyboard ZIP recovery after reload');
+    return filename;
 }
 
 async function downloadDetection(page, name) {
