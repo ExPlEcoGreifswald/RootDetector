@@ -90,7 +90,7 @@ Your own models remain on disk. A model file can run code. In **Settings → Rev
 
 ## Common Problems
 
-- **Installer startup fails:** check free space. If the included runtime or models are damaged, close the app and run the official installer again.
+- **The installed app won't start:** check free disk space. To replace missing or damaged libraries or models, close Root Detector and rerun Online Setup with an internet connection or use Offline Setup.
 - **Portable startup is slow or stops:** check free space and access to GitHub and PyTorch downloads. Try `StartRootDetector.bat` for details. Completed verified files are reused.
 - **An image is rejected:** use PNG, JPEG, TIFF, or TIF and ensure the file is not damaged.
 - **An image exceeds the upload limit:** the default is 256 MiB per file. Ask a maintainer to adjust the local limit after checking available memory and the image's dimensions; the [Technical Guide](TECHNICAL-GUIDE.md) explains how.

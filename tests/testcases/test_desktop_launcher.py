@@ -54,6 +54,7 @@ def test_refuses_unknown_process_on_backend_port(tmp_path, monkeypatch):
         host.start_backend()
     except RuntimeError as error:
         assert 'unknown local process' in str(error)
+        assert 'window or browser tab' in str(error)
     else:
         raise AssertionError('Desktop host must not connect to a pre-existing port.')
     assert host.process is None

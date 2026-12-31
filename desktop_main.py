@@ -102,7 +102,8 @@ class DesktopHost:
             raise RuntimeError('The package is incomplete: main/main.exe is missing. Re-extract or reinstall Root Detector.')
         if loopback_port_busy():
             raise RuntimeError(
-                'Port 5000 is already in use. Close other Root Detector copies and retry. '
+                'Port 5000 is already in use. If Root Detector is open, return to '
+                'its window or browser tab. '
                 'This window will not connect to an unknown local process.'
             )
         path = log_path(self.root)
