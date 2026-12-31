@@ -14,10 +14,12 @@ import urllib.request
 
 
 REPOSITORY = 'ExPlEcoGreifswald/RootDetector'
+ONLINE_INSTALLER_ASSET = 'RootDetector-Windows-Online-Setup.exe'
 INSTALLER_ASSET = 'RootDetector-Windows-Setup.exe'
 PORTABLE_ASSET = 'RootDetector-Windows-portable.zip'
 VERSION_PATTERN = re.compile(r'^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.([1-9][0-9]*))?$')
-MAX_RESPONSE_BYTES = 256 * 1024
+# Twenty releases can each contain all three packages and their checksums.
+MAX_RESPONSE_BYTES = 1024 * 1024
 
 
 def version_key(value):
@@ -60,7 +62,7 @@ def package_info(root=None):
             else 'portable' if (root / 'BUILD-INFO.txt').is_file() else 'source'}
 
 
-def _published_release(release, current_key, channel, required_asset):
+def _published_release(release, current_key, channel, preferred_assets):
     if not isinstance(release, dict) or release.get('draft') is not False:
         return None
     tag = release.get('tag_name')
@@ -74,13 +76,20 @@ def _published_release(release, current_key, channel, required_asset):
     assets = release.get('assets')
     if not isinstance(assets, list):
         return None
-    if not any(isinstance(item, dict) and item.get('name') == required_asset
-               and item.get('state') == 'uploaded'
-               and type(item.get('size')) is int and item['size'] > 0
-               for item in assets):
+    downloads = []
+    for name in preferred_assets:
+        # Never pass free-form labels, links or filenames through to the UI.
+        matches = [item for item in assets if isinstance(item, dict) and item.get('name') == name]
+        if len(matches) != 1 or matches[0].get('state') != 'uploaded':
+            continue
+        size = matches[0].get('size')
+        if type(size) is int and 0 < size < 2 ** 31:
+            downloads.append({'name': name, 'size': size})
+    if not downloads:
         return None
     # Build the public URL ourselves; do not relay untrusted API URLs to the browser.
     return {'version': tag[1:] if tag.startswith('v') else tag,
+            'downloads': downloads,
             'url': 'https://github.com/{}/releases/tag/{}'.format(REPOSITORY, tag)}
 
 
@@ -89,7 +98,8 @@ def find_update(info, open_url=urllib.request.urlopen):
     if (not _channel_matches(current_key, info.get('channel'))
             or info.get('repository', REPOSITORY) != REPOSITORY):
         return {'status': 'unavailable', 'message': 'This build has no comparable release version.'}
-    required_asset = INSTALLER_ASSET if info.get('package') == 'installer' else PORTABLE_ASSET
+    preferred_assets = ((ONLINE_INSTALLER_ASSET, INSTALLER_ASSET)
+                        if info.get('package') == 'installer' else (PORTABLE_ASSET,))
     endpoint = 'https://api.github.com/repos/{}/releases?per_page=20'.format(REPOSITORY)
     request = urllib.request.Request(endpoint, headers={
         'Accept': 'application/vnd.github+json',
@@ -109,9 +119,9 @@ def find_update(info, open_url=urllib.request.urlopen):
     if not isinstance(releases, list):
         return {'status': 'unavailable', 'message': 'GitHub returned an unexpected release response.'}
     candidates = [candidate for candidate in (
-        _published_release(item, current_key, info['channel'], required_asset) for item in releases[:20]
+        _published_release(item, current_key, info['channel'], preferred_assets) for item in releases[:20]
     ) if candidate]
     if not candidates:
         return {'status': 'current', 'version': info['version']}
     newest = max(candidates, key=lambda item: version_key(item['version']))
-    return {'status': 'available', 'version': newest['version'], 'url': newest['url']}
+    return {'status': 'available', **newest}

@@ -5,16 +5,18 @@
   <button type="button" class="ui icon close button" aria-label="Close About"
           title="Close About"><i class="close icon" aria-hidden="true"></i></button>
   <div class="header" id="updates-dialog-title">About Root Detector</div>
-  <div class="content">
+  <div class="scrolling content">
     <p>Installed version: <strong id="updates-installed-version">Loading…</strong></p>
     <p id="updates-status" role="status" aria-live="polite"></p>
-    <p>Export results and close Root Detector before upgrading. An installer upgrade keeps
-       saved settings and models; for a portable ZIP, extract the new version into a separate
-       folder and transfer any local data you need.</p>
+    <div id="updates-downloads" hidden>
+      <p id="updates-options" style="white-space:pre-line;overflow-wrap:anywhere"></p>
+      <p id="updates-transfer"></p>
+    </div>
+    <p>Nothing installs automatically. Save your results and close Root Detector before upgrading.</p>
   </div>
   <div class="actions">
     <a class="ui positive button" id="updates-release-link" href="#" target="_blank"
-       rel="noopener noreferrer" style="display:none">View release and download</a>
+       rel="noopener noreferrer" style="display:none">Open GitHub release</a>
     <button type="button" class="ui primary button" id="updates-check-button"
             onclick="RootUpdates.check()">Check for updates</button>
     <button type="button" class="ui basic button" onclick="$('#updates-dialog').modal('hide')">Close</button>

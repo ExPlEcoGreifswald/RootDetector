@@ -89,7 +89,7 @@ def _torch_details(settings=None):
         )
         if details['cuda_available'] and details['cuda_version'] is None:
             details['runtime_note'] = (
-                'The portable build loads CUDA runtime libraries at first launch; '
+                'CUDA is available. When the CUDA libraries are installed separately, '
                 'the packaged Python metadata can retain the original CPU build label.'
             )
         if details['cuda_available']:

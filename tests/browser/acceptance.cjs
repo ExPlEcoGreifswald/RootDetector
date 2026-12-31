@@ -19,6 +19,44 @@ const earlier = 'PD_T088_L004_17.10.18_140056_014_SS_crop.tiff';
 const later = 'PD_T088_L004_13.11.18_091057_015_SS_crop.tiff';
 const timeout = Number(process.env.ROOTDETECTOR_BROWSER_TEST_TIMEOUT_MS || 180000);
 
+async function assertManualUpdate(page) {
+    // Fixture metadata only. The test never contacts Releases or downloads code.
+    let checks = 0;
+    const url = 'https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/v0.1.0-rc.11';
+    const version = route => route.fulfill({json: {package: 'installer', version: '0.1.0-rc.10'}});
+    const check = route => {
+        checks++;
+        return route.fulfill({json: {
+            status: 'available', version: '0.1.0-rc.11', url,
+            downloads: [
+                {name: 'RootDetector-Windows-Online-Setup.exe', size: 100000000},
+                {name: 'RootDetector-Windows-Setup.exe', size: 1500000000},
+            ],
+        }});
+    };
+    await page.route('**/api/version', version);
+    await page.route('**/api/updates/check', check);
+    try {
+        await page.getByRole('link', {name: 'About Root Detector', exact: true}).click();
+        const dialog = page.locator('#updates-dialog');
+        await dialog.getByText('0.1.0-rc.10', {exact: true}).waitFor();
+        assert.equal(checks, 0);
+        assert(!await page.locator('#updates-downloads').isVisible());
+        await dialog.getByRole('button', {name: 'Check for updates'}).click();
+        await page.locator('#updates-downloads').waitFor();
+        assert.equal(checks, 1);
+        assert.equal(await page.locator('#updates-release-link').getAttribute('href'), url);
+        assert.match(await page.locator('#updates-options').innerText(), /Online Setup \(100.0 MB\)[\s\S]*Offline Setup \(1.50 GB\)/);
+        await dialog.screenshot({path: path.join(artifacts, 'update-options-fixture.png')});
+        await dialog.getByRole('button', {name: 'Close', exact: true}).click();
+        await dialog.waitFor({state: 'hidden'});
+        console.log('PASS manual update check and installer choices (simulated release metadata)');
+    } finally {
+        await page.unroute('**/api/version', version);
+        await page.unroute('**/api/updates/check', check);
+    }
+}
+
 async function run() {
     await fs.mkdir(artifacts, {recursive: true});
     const browser = await chromium.launch({headless: process.env.HEADED !== '1'});
@@ -36,6 +74,7 @@ async function run() {
         await page.waitForFunction(() => window.RootSecurity?.token && Array.isArray(window.GLOBAL?.available_models?.detection));
         await assertStartupContrast(browser);
         await assertCompactStickyControls(page);
+        await assertManualUpdate(page);
         savedSettings = await page.evaluate(() => structuredClone(GLOBAL.settings));
         const models = await page.evaluate(() => GLOBAL.available_models.detection.map(model => typeof model === 'string' ? model : model.name));
         assert(models.length >= 2, 'Install both released detection models for the model-switch case.');

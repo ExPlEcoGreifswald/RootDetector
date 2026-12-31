@@ -15,14 +15,15 @@ Root Detector helps researchers and students analyze minirhizotron root images. 
 
 ## Install and Start on Windows
 
-Start at [ExPlEco's official releases](https://github.com/ExPlEcoGreifswald/RootDetector/releases/latest). These instructions describe the RC9 candidate. Until the desktop release is available, follow the instructions attached to the published version. The **Source code** archives and **models-v1** are not Windows apps.
+Start at [ExPlEco's official releases](https://github.com/ExPlEcoGreifswald/RootDetector/releases). These instructions describe the RC10 preview. If it is not published yet, follow the instructions for your version. The **Source code** archives and **models-v1** are not Windows apps.
 
-- **Installer (recommended):** run `RootDetector-Windows-Setup.exe` and open **Root Detector** from Start. It includes all five reference models, CPU and NVIDIA GPU libraries. With Microsoft Edge WebView2 installed, the first analysis can run offline.
+- **Online Setup (recommended for updates):** run `RootDetector-Windows-Online-Setup.exe`. It reuses verified libraries and reference models already installed. On a new computer, choose **CPU only** for a smaller download or **NVIDIA GPU and CPU** for GPU support. Downloading GPU libraries for the first time can take longer than using Offline Setup.
+- **Offline Setup:** run `RootDetector-Windows-Setup.exe` for a complete installation with all five reference models and CPU and NVIDIA GPU support. Choose this for offline computers or an unreliable connection.
 - **Portable ZIP:** extract **all** of `RootDetector-Windows-portable.zip` into a writable folder and open `RootDetector.exe`. The first start needs internet access for the processing libraries and models. Keep the folder together.
 
 If the desktop window cannot open, install the Microsoft Edge WebView2 Runtime or use **Root Detector (browser fallback)** from Start. For the portable ZIP, use `StartRootDetector.bat`. Keep the console open while using the browser. The older `main.bat` is no longer included.
 
-CPU processing works without a dedicated GPU. To use a compatible NVIDIA card, enable GPU processing in **Settings**. If it cannot start, select CPU explicitly.
+After either installer finishes, open **Root Detector** from Start. Both work offline after setup. To use a compatible NVIDIA card, install GPU support and enable it in **Settings**. To add GPU support later, rerun Setup. If the GPU cannot start, select CPU explicitly.
 
 When you download Detection or Tracking results from the application window, choose where to save the ZIP in the Windows Save dialog. The browser fallback uses your browser's usual download behavior. A preparation message means an archive is being assembled; it does **not** mean the file has been saved.
 
@@ -30,7 +31,7 @@ The Windows package is currently unsigned, so Windows may show a security warnin
 
 **Updating:** save your results and close Root Detector first. For RC8 or earlier, download the new package manually from ExPlEco. From RC9, choose **About → Check for updates** to find compatible ExPlEco releases. Nothing installs automatically. Run Setup again to keep settings and local models, or extract a new portable ZIP into a separate folder. Retain the old copy until your work is verified.
 
-If you saved your own model under a reference model’s name, keep a separate copy before upgrading. RC9 restores the official model and keeps any differing file as an inactive `.unverified` backup. See [model recovery](TECHNICAL-GUIDE.md#runtime-and-model-distribution) before using it again.
+If you saved your own model under a reference model’s name, keep a separate copy before upgrading. Root Detector restores the official model and keeps any differing file as an inactive `.unverified` backup. See [model recovery](TECHNICAL-GUIDE.md#runtime-and-model-distribution) before using it again.
 
 Only use model files from a trusted source: model packages can contain executable code. Images and result archives are data and should be imported through the app, not copied into its models folder.
 
