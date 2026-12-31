@@ -2,11 +2,15 @@ name: Build Windows Binaries
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/windows-package-optimization
+      - 'release/**'
 
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2025
 
     steps:
       - uses: actions/checkout@v5
@@ -15,32 +19,79 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.7'
-          #cache: 'pip' # caching pip dependencies
+          cache: pip
+          cache-dependency-path: |
+            requirements*.txt
+            constraints-legacy.txt
 
       - name: Install requirements
-        run: pip install -r requirements.txt
+        run: |
+          python -m pip install -r requirements.txt -c constraints-legacy.txt
+          python -m pip install -r requirements-core-test.txt -c constraints-legacy.txt
+          python -m pip install -r requirements-desktop-windows.txt -c constraints-legacy.txt
 
       - name: Fetch and verify pretrained models
         run: python fetch_pretrained_models.py
 
-      - name: Test browser-side upload reliability
-        run: node tests/testcases_js/test_upload_reliability_node.js
+      - name: Backend and released-model regressions
+        run: python -m pytest -q tests/testcases
 
-      - name: Test pipeline upload isolation
-        run: node tests/testcases_js/test_pipeline_upload_isolation.js
+      - name: Acceptance harness regressions
+        run: python -m unittest discover -s tests/acceptance -p "test_*.py" -v
 
-      - name: Test tracking filename pairing
-        run: node tests/testcases_js/test_tracking_utils.js
-
-      - name: Test reviewed training label selection
-        run: node tests/testcases_js/test_training_labels.js
+      - name: Browser-side regression tests
+        shell: pwsh
+        run: |
+          Get-ChildItem tests/testcases_js/test_*.js | Sort-Object Name | ForEach-Object {
+            node $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Browser regression failed: $($_.Name)" }
+          }
 
       - name: Build
         run: python build.py --zip --prune-torchlibs
+
+      - name: Verify single-window package
+        shell: pwsh
+        run: |
+          $hosts = @(Get-ChildItem builds/*_DigIT_RootDetector/RootDetector.exe)
+          if ($hosts.Count -ne 1) { throw 'Expected exactly one desktop host.' }
+          $env:ROOTDETECTOR_CHECK_LOG = Join-Path $env:RUNNER_TEMP 'rootdetector-desktop-check.txt'
+          $hostCheck = Start-Process -FilePath $hosts[0].FullName -ArgumentList '--check-package' -Wait -PassThru
+          if ($hostCheck.ExitCode -ne 0) {
+            Write-Host "Desktop host exit code: $($hostCheck.ExitCode)"
+            if (Test-Path $env:ROOTDETECTOR_CHECK_LOG) { Get-Content $env:ROOTDETECTOR_CHECK_LOG }
+            throw 'Desktop host cannot find its backend or WebView dependencies.'
+          }
+
+      - name: Preserve failed desktop host for device diagnosis
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: RootDetector-desktop-host-diagnostic
+          path: builds/*_DigIT_RootDetector/RootDetector.exe
+          if-no-files-found: ignore
+
+      - name: Name portable download and record checksum
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem builds/*_DigIT_RootDetector.zip)
+          if ($archives.Count -ne 1) { throw 'Expected one complete portable archive.' }
+          if ($archives[0].Length -ge 2GB) { throw 'The portable ZIP exceeds the GitHub release asset limit.' }
+          $output = 'builds/RootDetector-Windows-portable.zip'
+          Copy-Item $archives[0].FullName $output
+          $hash = (Get-FileHash -Algorithm SHA256 $output).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'builds/RootDetector-Windows-portable.sha256'), "$hash  RootDetector-Windows-portable.zip`n", [System.Text.Encoding]::ASCII)
+          python -c "import pathlib; data=pathlib.Path('builds/RootDetector-Windows-portable.sha256').read_bytes(); assert data.endswith(b'\n') and b'\r' not in data"
+          if ($LASTEXITCODE -ne 0) { throw 'Portable checksum file must use LF line endings.' }
+          python -c "from package_assets import check_portable_zip; check_portable_zip('builds/RootDetector-Windows-portable.zip')"
+          if ($LASTEXITCODE -ne 0) { throw 'Portable archive content check failed.' }
 
       - name: Archive binaries
         uses: actions/upload-artifact@v6
         with:
           name: RootDetector-Windows-portable
-          path: builds/*_DigIT_RootDetector.zip
+          compression-level: 0
+          path: |
+            builds/RootDetector-Windows-portable.zip
+            builds/RootDetector-Windows-portable.sha256
           if-no-files-found: error

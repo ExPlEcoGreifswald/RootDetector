@@ -73,20 +73,23 @@ def log_exception(diagnostic_id, stage, item_id, exc, settings=None):
     )
 
 
-def _torch_details():
+def _torch_details(settings=None):
     try:
         import torch
         details = {
             'version': getattr(torch, '__version__', 'unknown'),
             'cuda_available': bool(torch.cuda.is_available()),
             'cuda_version': getattr(getattr(torch, 'version', None), 'cuda', None),
-            'effective_inference_device': (
-                'cuda' if torch.cuda.is_available() else 'cpu'
-            ),
         }
+        requested = None if settings is None else ('cuda' if getattr(settings, 'use_gpu', False) else 'cpu')
+        details['requested_device'] = requested
+        details['effective_inference_device'] = (
+            None if requested is None else
+            ('cuda' if details['cuda_available'] else None) if requested == 'cuda' else 'cpu'
+        )
         if details['cuda_available'] and details['cuda_version'] is None:
             details['runtime_note'] = (
-                'The portable build loads CUDA runtime libraries at first launch; '
+                'CUDA is available. When the CUDA libraries are installed separately, '
                 'the packaged Python metadata can retain the original CPU build label.'
             )
         if details['cuda_available']:
@@ -126,7 +129,12 @@ def system_snapshot(settings=None):
             'active_models': dict(getattr(settings, 'active_models', {})),
             'use_gpu': bool(getattr(settings, 'use_gpu', False)),
             'exmask_enabled': bool(getattr(settings, 'exmask_enabled', False)),
-            'tracking_exclusion_mask_source': 'first_observation_warped',
+            'tracking_exclusion_policy': getattr(
+                settings,
+                'tracking_exclusion_policy',
+                'first',
+            ),
+            'tracking_sampling_mode': getattr(settings, 'tracking_sampling_mode', None),
         }
 
     return {
@@ -134,7 +142,7 @@ def system_snapshot(settings=None):
         'platform': platform.platform(),
         'python': sys.version,
         'frozen': bool(getattr(sys, 'frozen', False)),
-        'torch': _torch_details(),
+        'torch': _torch_details(settings),
         'disk': disk,
         'settings': selected_settings,
         'privacy': (

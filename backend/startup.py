@@ -1,50 +1,15 @@
-import sys, os, urllib.request, zipfile, subprocess
-#not importing because imports torch internally #FIXME
-#from base.paths import path_to_main_module
+"""Prepare Windows PyTorch DLLs before importing torch."""
+import os
+import shutil
+import sys
+import tempfile
+import zipfile
 
-assert 'torch' not in sys.modules
+from runtime_manifest import validate_runtime, write_runtime_manifest
+from windows_components import (
+    WHEEL_URLS, WHEEL_SHA256, download_wheel, is_nvidia_gpu_present, iter_runtime_files,
+)
 
-WHEEL_URLS = {
-    'torch==1.10.1+cpu'     : 'https://download.pytorch.org/whl/cpu/torch-1.10.1%2Bcpu-cp37-cp37m-win_amd64.whl',
-    'torch==1.10.1+cu113'   : 'https://download.pytorch.org/whl/cu113/torch-1.10.1%2Bcu113-cp37-cp37m-win_amd64.whl',
-}
-
-def is_nvidia_gpu_present() -> bool:
-    """Detect NVIDIA hardware without depending on deprecated WMIC alone."""
-    commands = [
-        [
-            'nvidia-smi',
-            '--query-gpu=name',
-            '--format=csv,noheader',
-        ],
-        [
-            'powershell',
-            '-NoProfile',
-            '-NonInteractive',
-            '-Command',
-            '(Get-CimInstance Win32_VideoController | '
-            'Select-Object -ExpandProperty Name) -join "`n"',
-        ],
-        [
-            'wmic',
-            'path',
-            'win32_videocontroller',
-            'get',
-            'name',
-        ],
-    ]
-    for command in commands:
-        try:
-            gpu_info = subprocess.check_output(
-                command,
-                stderr=subprocess.STDOUT,
-                timeout=10,
-            )
-        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            continue
-        if b'nvidia' in gpu_info.lower():
-            return True
-    return False
 
 def guess_torch_url() -> str:
     if is_nvidia_gpu_present():
@@ -52,41 +17,65 @@ def guess_torch_url() -> str:
     else:
         return WHEEL_URLS['torch==1.10.1+cpu']
 
-def download_and_extract_pytorch_libs(destination:str) -> None:
-    url                  = guess_torch_url()
-    whl_path             = './cache/torch.whl'
 
-    print(f'Downloading PyTorch from {url} ...')
-    with urllib.request.urlopen(url) as f:
-        os.makedirs( os.path.dirname(whl_path), exist_ok=True )
-        open(whl_path, 'wb').write(f.read())
-    
-    with zipfile.ZipFile(whl_path) as zipf:
-        libs = [n for n in zipf.namelist() if n.startswith('torch/lib')]
-        zipf.extractall(path=destination, members=libs)
-    os.remove(whl_path)
+def download_and_extract_pytorch_libs(destination: str) -> None:
+    """Stream, authenticate and stage DLLs before replacing a portable runtime.
+
+    A failed download leaves the previous runtime untouched. Staging and the
+    destination share a filesystem; an interrupted swap is recovered next start.
+    """
+    url = guess_torch_url()
+    variant = 'cu113' if url == WHEEL_URLS['torch==1.10.1+cu113'] else 'cpu'
+    torch_root = os.path.join(destination, 'torch')
+    os.makedirs(torch_root, exist_ok=True)
+    library_dir = os.path.join(torch_root, 'lib')
+    backup_dir = os.path.join(torch_root, 'lib.previous')
+    if os.path.isdir(backup_dir) and not os.path.exists(library_dir):
+        os.replace(backup_dir, library_dir)
+    if os.path.exists(backup_dir):
+        raise RuntimeError('A previous runtime update needs recovery. Close other '
+                           'Root Detector copies and re-extract the portable package.')
+    print('Downloading verified PyTorch {} runtime ...'.format(variant))
+    with tempfile.TemporaryDirectory(prefix='.runtime-', dir=torch_root) as temporary:
+        wheel_path = os.path.join(temporary, 'torch.whl')
+        download_wheel(variant, wheel_path)
+        staged_libs = os.path.join(temporary, 'lib')
+        os.mkdir(staged_libs)
+        with zipfile.ZipFile(wheel_path) as archive:
+            for name, entry in iter_runtime_files(archive):
+                with archive.open(entry) as source, open(os.path.join(staged_libs, name), 'wb') as target:
+                    shutil.copyfileobj(source, target, length=1024 * 1024)
+        write_runtime_manifest(staged_libs, variant)
+        validate_runtime(staged_libs, required_variant=variant)
+        if os.path.exists(library_dir):
+            os.replace(library_dir, backup_dir)
+        try:
+            os.replace(staged_libs, library_dir)
+        except OSError:
+            if os.path.exists(backup_dir) and not os.path.exists(library_dir):
+                os.replace(backup_dir, library_dir)
+            raise
+        if os.path.isdir(backup_dir):
+            shutil.rmtree(backup_dir)
 
 
 def ensure_torch() -> None:
-    '''Check if PyTorch binaries are present and download if they are not.
-       Normally done once on the first start because binaries are not included
-       in the zip package to save space.
-    '''
-    is_debug         = sys.argv[0].endswith('.py')
-    if is_debug:
-        #only relevant for packaged .exe
+    """Check bundled installed DLLs or provision verified portable DLLs."""
+    if sys.argv[0].endswith('.py') or sys.platform != 'win32':
         return
-    if not 'win32' in sys.platform:
-        #only for windows
+    executable_dir = os.path.dirname(os.path.abspath(sys.executable))
+    library_dir = os.path.join(executable_dir, 'torch', 'lib')
+    if os.environ.get('ROOTDETECTOR_INSTALLED') == '1':
+        try:
+            # Only online Setup permits an explicitly selected CPU-only runtime.
+            # Offline Setup must continue to carry the complete CUDA-capable set.
+            marker = os.path.join(os.path.dirname(executable_dir), 'ONLINE-MODE.txt')
+            validate_runtime(library_dir, required_variant=None if os.path.isfile(marker) else 'cu113')
+        except RuntimeError as exc:
+            raise RuntimeError('{} Reinstall Root Detector.'.format(exc)) from exc
         return
-
-    #root             = path_to_main_module()
-    root             = './'
-    path_to_torchlib = os.path.join(root, 'main', 'torch', 'lib')
-    if os.path.exists(path_to_torchlib):
-        #all ok
+    try:
+        validate_runtime(library_dir)
         return
-
-    #not ok, first start, download torch
-    download_and_extract_pytorch_libs( os.path.join(root, 'main') )
-
+    except RuntimeError:
+        download_and_extract_pytorch_libs(executable_dir)

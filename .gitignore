@@ -3,6 +3,7 @@ builds
 TESTDATA
 static
 cache
+exports/
 models/*
 !models/pretrained_models.txt
 tests/logs
@@ -12,3 +13,5 @@ venv*
 .deno
 .playwright-cli/
 .local-notes/
+/settings.json
+/trusted-models.json

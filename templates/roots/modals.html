@@ -1,4 +1,30 @@
 
+{% macro modal_about() %}
+<div class="ui tiny modal" id="updates-dialog" role="dialog" aria-modal="true"
+     aria-labelledby="updates-dialog-title">
+  <button type="button" class="ui icon close button" aria-label="Close About"
+          title="Close About"><i class="close icon" aria-hidden="true"></i></button>
+  <div class="header" id="updates-dialog-title">About Root Detector</div>
+  <div class="scrolling content">
+    <p>Installed version: <strong id="updates-installed-version">Loading…</strong></p>
+    <p id="updates-status" role="status" aria-live="polite"></p>
+    <div id="updates-downloads" hidden>
+      <p id="updates-options" style="white-space:pre-line;overflow-wrap:anywhere"></p>
+      <p id="updates-transfer"></p>
+    </div>
+    <p>Nothing installs automatically. Save your results and close Root Detector before upgrading.</p>
+  </div>
+  <div class="actions">
+    <a class="ui positive button" id="updates-release-link" href="#" target="_blank"
+       rel="noopener noreferrer" style="display:none">Open GitHub release</a>
+    <button type="button" class="ui primary button" id="updates-check-button"
+            onclick="RootUpdates.check()">Check for updates</button>
+    <button type="button" class="ui basic button" onclick="$('#updates-dialog').modal('hide')">Close</button>
+  </div>
+</div>
+{% endmacro %}
+
+
 {% macro modal_settings() %}
 <!-- Settings -->
 <div class="ui tiny modal" id="settings-dialog" role="dialog" aria-modal="true"
@@ -10,6 +36,14 @@
     <div class="header" id="settings-dialog-title"> Settings </div>
   
     <div class="ui form content">
+      <div id="settings-model-warning" class="ui visible warning message" role="alert"
+           style="display:none; overflow-wrap:anywhere"></div>
+      <details class="field" id="settings-model-review" style="display:none; overflow-wrap:anywhere">
+        <summary>Review local models</summary>
+        <p>These files are not loaded. Approve only files you trained yourself or verified with
+           the provider. A changed file requires a new review.</p>
+        <div id="settings-model-candidates" class="ui divided list"></div>
+      </details>
       
       <div class="field">
         <label id="settings-active-model-label">Root detection model</label>
@@ -48,6 +82,42 @@
         </div>
       </div>
 
+      <div class="field" id="settings-tracking-exclusion-policy-field">
+        <label>Tracking exclusion-mask policy</label>
+        <div class="ui dropdown selection" id="settings-tracking-exclusion-policy">
+          <input type="hidden" name="tracking-exclusion-policy" value="first">
+          <i class="dropdown icon"></i>
+          <div class="text">First observation (original method)</div>
+          <div class="menu">
+            <div class="item" data-value="first">First observation (original method)</div>
+            <div class="item" data-value="second">Second observation only</div>
+            <div class="item" data-value="union">Either observation (union)</div>
+            <div class="item" data-value="intersection">Both observations (intersection)</div>
+          </div>
+        </div>
+        <div class="ui pointing label">
+          Masks are compared in the second image's coordinates. Either/Both require both
+          masks if one is present. Other policies can change turnover counts; review results.
+        </div>
+      </div>
+
+      <div class="field" id="settings-tracking-sampling-mode-field">
+        <label>Tracking point sampling</label>
+        <div class="ui dropdown selection" id="settings-tracking-sampling-mode">
+          <input type="hidden" name="tracking-sampling-mode" value="legacy">
+          <i class="dropdown icon"></i>
+          <div class="text">Original sampling</div>
+          <div class="menu">
+            <div class="item" data-value="legacy">Original sampling (variable point selection)</div>
+            <div class="item" data-value="deterministic">Seeded sampling (repeatable point selection)</div>
+          </div>
+        </div>
+        <div class="ui pointing label">
+          Original sampling preserves prior behavior. Seeded sampling repeats point selection
+          for identical inputs but does not guarantee identical CPU/GPU results. Changing modes
+          can change turnover counts; review tracking overlays before scientific use.
+        </div>
+      </div>
       <div class="ui divider"></div>
       <div class="field" id="settings-tracking-model-field">
         <label id="settings-tracking-model-label">Root tracking model</label>
@@ -103,6 +173,57 @@
         <i class="checkmark icon"></i>
       </button>
     </div>
+</div>
+{% endmacro %}
+
+
+{% macro modal_preparation() %}
+<div class="ui large modal" id="preparation-dialog" role="dialog" aria-modal="true"
+     aria-labelledby="preparation-dialog-title">
+  <div class="header" id="preparation-dialog-title">Prepare / Crop Images</div>
+  <div class="scrolling content">
+    <p>Optional: create a lossless PNG copy for analysis. The preview below is downscaled;
+       all crop coordinates refer to the <strong>original pixels</strong>. Source files are not changed.
+       Different dates must show the same physical region before tracking.</p>
+    <div class="ui warning message">This preparation path supports one-page 8-bit RGB/grayscale
+      PNG, JPEG, or TIFF files up to 64 MiB and 16 million decoded pixels. Larger, multi-page,
+      rotated, or higher-bit-depth scans need external preparation for now. The released detection
+      model needs the resulting crop to be at least 1280 × 1280 pixels.</div>
+    <p id="preparation-source-info" aria-live="polite"></p>
+    <div id="preparation-preview-wrap" style="display:none">
+      <img id="preparation-preview" alt="Downscaled preview of the original image" src="">
+      <div id="preparation-selection" aria-hidden="true"></div>
+    </div>
+    <div class="ui form" id="preparation-fields">
+      <div class="four fields">
+        <div class="field"><label for="crop-left">Left (px)</label><input id="crop-left" type="number" min="0" step="1" oninput="RootPreparation.update_bounds()"></div>
+        <div class="field"><label for="crop-top">Top (px)</label><input id="crop-top" type="number" min="0" step="1" oninput="RootPreparation.update_bounds()"></div>
+        <div class="field"><label for="crop-width">Width (px)</label><input id="crop-width" type="number" min="1" step="1" oninput="RootPreparation.update_bounds()"></div>
+        <div class="field"><label for="crop-height">Height (px)</label><input id="crop-height" type="number" min="1" step="1" oninput="RootPreparation.update_bounds()"></div>
+      </div>
+      <div class="field">
+        <label><input id="crop-reuse-bounds" type="checkbox" checked> Prefill these bounds for the next image (review each preview before applying)</label>
+      </div>
+      <p>The batch option uses this exact rectangle on equally sized sources. It does not detect or correct movement between dates.</p>
+      <button type="button" class="ui button" id="preparation-reset" onclick="RootPreparation.reset_bounds()">Reset to full image</button>
+    </div>
+    <p id="preparation-summary" aria-live="polite"></p>
+    <div class="ui message" id="preparation-batch-report" role="status" aria-live="polite" style="display:none; white-space:pre-wrap"></div>
+    <div class="ui negative message" id="preparation-error" role="alert" style="display:none"></div>
+    <div class="ui warning message" id="preparation-recovery" role="status" aria-live="polite" style="display:none">
+      <p id="preparation-recovery-text"></p>
+      <button type="button" class="ui button" id="preparation-resume" onclick="RootPreparation.resume()">Resume current batch</button>
+      <button type="button" class="ui button" id="preparation-discard" onclick="RootPreparation.discard_session(true)">Discard current batch</button>
+    </div>
+  </div>
+  <div class="actions">
+    <button type="button" class="ui button" onclick="RootPreparation.cancel()">Close</button>
+    <button type="button" class="ui primary button" id="preparation-apply" onclick="RootPreparation.apply_current()">Apply crop to new copy</button>
+    <button type="button" class="ui primary button" id="preparation-batch-apply" onclick="RootPreparation.apply_same_crop()" style="display:none">Apply same crop to batch</button>
+    <button type="button" class="ui button" id="preparation-stop" onclick="RootPreparation.stop_batch()" style="display:none">Stop after current image</button>
+    <button type="button" class="ui button" id="preparation-download" onclick="RootPreparation.download_prepared()" style="display:none">Download prepared copies</button>
+    <button type="button" class="ui positive button" id="preparation-import" onclick="RootPreparation.import_prepared()" style="display:none">Import prepared copies</button>
+  </div>
 </div>
 {% endmacro %}
 
