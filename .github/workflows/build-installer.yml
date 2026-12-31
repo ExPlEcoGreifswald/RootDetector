@@ -103,7 +103,13 @@ jobs:
           if (-not $compiler) { throw 'Inno Setup ISCC.exe is not available on this runner.' }
           $compilerPath = if ($compiler.FullName) { $compiler.FullName } else { $compiler.Source }
           $release = Get-Content release.json -Raw | ConvertFrom-Json
-          & $compilerPath /DOnline "/DAppVersion=$($release.version)" packaging/windows/RootDetector.iss
+          $catalog = Get-Content builds/RootDetector-Windows-components.json -Raw | ConvertFrom-Json
+          $models = ($catalog.models.PSObject.Properties.Value | Measure-Object -Property size -Sum).Sum
+          if ($models -le 0) { throw 'Missing model sizes.' }
+          $cpu = [math]::Ceiling(($models + $catalog.runtimes.cpu.size) / 1MB)
+          $cuda = [math]::Ceiling(($models + $catalog.runtimes.cu113.size) / 1MB)
+          "Additional downloads on a fresh machine: CPU $cpu MiB or CUDA $cuda MiB." >> $env:GITHUB_STEP_SUMMARY
+          & $compilerPath /DOnline "/DCpuMiB=$cpu" "/DCudaMiB=$cuda" "/DAppVersion=$($release.version)" packaging/windows/RootDetector.iss
           if ($LASTEXITCODE -ne 0) { throw "Online Setup failed with exit code $LASTEXITCODE" }
           & $compilerPath "/DAppVersion=$($release.version)" packaging/windows/RootDetector.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
@@ -275,7 +281,7 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Uninstaller failed: $($process.ExitCode)" }
           for ($attempt = 0; $attempt -lt 30 -and (Test-Path $application); $attempt++) { Start-Sleep -Seconds 1 }
           if (Test-Path $application) { throw 'Uninstall left the application executable behind.' }
-          Assert-Preserved
+          Assert-Uninstalled
           Test-FreshOnlineSetup
       - uses: actions/upload-artifact@v6
         with:

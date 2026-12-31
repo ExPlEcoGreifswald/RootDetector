@@ -20,8 +20,13 @@ begin
     'Missing or changed components require internet access. This can take several minutes.' + #13#10#13#10 +
     'Use the full offline installer if you do not have a reliable connection.',
     True, False);
+#ifdef CpuMiB
+  RuntimePage.Add('CPU only (up to {#CpuMiB} MiB extra)');
+  RuntimePage.Add('NVIDIA GPU and CPU (up to {#CudaMiB} MiB extra)');
+#else
   RuntimePage.Add('CPU only (smaller download)');
   RuntimePage.Add('NVIDIA GPU and CPU (larger download)');
+#endif
   ComponentProgress := CreateOutputMarqueeProgressPage(
     'Preparing Root Detector', 'Checking local components before updating program files.');
 end;

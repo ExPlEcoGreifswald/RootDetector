@@ -23,6 +23,17 @@ function Assert-Online([string]$variant) {
     if (Get-ChildItem -LiteralPath $lib -Filter '*.lib') { throw 'Build-only libraries retained.' }
     $runtime = Get-Content (Join-Path $lib 'rootdetector-runtime.json') -Raw | ConvertFrom-Json
     if ($runtime.variant -ne $variant) { throw "Setup did not select $variant." }
+    # Check program files directly. The preserved user cache could otherwise
+    # hide missing or corrupt reference models during a later installation.
+    $catalog = Get-Content builds/RootDetector-Windows-components.json -Raw | ConvertFrom-Json
+    $references = @($catalog.models.PSObject.Properties)
+    if ($references.Count -ne 5) { throw 'Expected five model archives in the build catalog.' }
+    foreach ($item in $references) {
+        $bundled = Join-Path $installed "models/$($item.Name)"
+        if ((Get-FileHash -LiteralPath $bundled).Hash -ne $item.Value.sha256) {
+            throw "Unexpected model archive: $bundled"
+        }
+    }
     $check = Start-Process -FilePath $desktopHost -ArgumentList '--check-package' -Wait -PassThru
     if ($check.ExitCode -ne 0) { throw "Desktop host check failed: $variant" }
     $server = Start-Process -FilePath $application -WorkingDirectory $env:TEMP -PassThru
@@ -33,6 +44,19 @@ function Assert-Online([string]$variant) {
         if (-not $server.HasExited) { Stop-Process -Id $server.Id -Force }
         $server.WaitForExit()
     }
+}
+
+function Assert-Uninstalled {
+    foreach ($file in 'RootDetector.exe','main\main.exe','ONLINE-MODE.txt','INSTALL-MODE.txt','models\pretrained_models.txt') {
+        if (Test-Path -LiteralPath (Join-Path $installed $file)) { throw "Uninstall retained $file." }
+    }
+    foreach ($folder in 'main\torch\lib','main\torch\lib.previous','main\torch\lib.incomplete','models') {
+        $dir = Join-Path $installed $folder
+        if ((Test-Path -LiteralPath $dir) -and (Get-ChildItem -LiteralPath $dir -File -Recurse)) {
+            throw "Uninstall retained managed components under $dir."
+        }
+    }
+    Assert-Preserved
 }
 
 # No network: update a CUDA installation on a CPU-only runner. This proves
@@ -88,6 +112,6 @@ function Test-FreshOnlineSetup {
     Assert-Online cpu
     $uninstaller = Get-ChildItem -LiteralPath $installed -Filter 'unins*.exe' | Select-Object -First 1
     $result = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
-    if ($result.ExitCode -ne 0 -or (Test-Path $desktopHost)) { throw 'Online uninstall failed.' }
-    Assert-Preserved
+    if ($result.ExitCode -ne 0) { throw 'Online uninstall failed.' }
+    Assert-Uninstalled
 }
