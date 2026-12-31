@@ -20,17 +20,18 @@ def packaged_startup_error(exc):
         )
     except Exception:
         pass
-    print('[ERROR] RootDetector could not start: {}{}'.format(exc, diagnostic_hint))
+    print('[ERROR] Root Detector could not start: {}{}'.format(exc, diagnostic_hint))
     if os.environ.get('ROOTDETECTOR_INSTALLED') == '1':
         print(
-            'The installer includes PyTorch and the reference models. Check available '
-            'disk space and reinstall Root Detector if the package is incomplete.'
+            'Check free disk space. To replace missing or damaged libraries or models, '
+            'rerun Online Setup with an internet connection or use Offline Setup.'
         )
     else:
         print(
             'The first launch requires internet access to download the PyTorch runtime '
             'and pretrained models. Check the connection, proxy, firewall, and available '
-            'disk space, then run StartRootDetector.bat again.'
+            'disk space, then reopen RootDetector.exe or use StartRootDetector.bat '
+            'to run in a browser.'
         )
 
 
@@ -39,9 +40,9 @@ if __name__ == '__main__':
         installed_data = configure_installed_paths()
         if not claim_installed_instance(installed_data):
             print(
-                'RootDetector is already running for this Windows user. '
-                'Return to its browser tab at http://localhost:5000; '
-                'close that copy before starting another.'
+                'Root Detector is already running under this Windows account. '
+                'Return to the existing Root Detector window or browser tab. '
+                'Save your results before closing the app.'
             )
             sys.exit(0)
         if installed_data is not None:

@@ -15,8 +15,12 @@ claim or an application update.
 
 Original sources: [detection and exclusion models](https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/assets_v2023-03-22)
 and [Alexander Gillert's tracking model reference](https://github.com/alexander-g/Root-Tracking/blob/main/fetch_models.py).
-The Windows installer includes these files. Portable and source installations
-can fetch them from the [ExPlEco model release](https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/models-v1).
+
+**Offline Setup** includes all five reference models. **Online Setup** verifies
+installed copies and downloads only missing or changed models. After either
+installation, Root Detector can use the models offline. Portable and source
+installations can fetch them from the [ExPlEco model release](https://github.com/ExPlEcoGreifswald/RootDetector/releases/tag/models-v1).
+
 Compare SHA-256 against the version of `models/pretrained_models.txt` shipped
 with the application. The release includes the same digests in `SHA256SUMS.txt`.
 Do not unpack individual models or replace their contents. Model packages

@@ -214,6 +214,8 @@ def test_packaged_startup_failures_remain_actionable():
     assert 'logs\\\\rootdetector.log' in startup
     assert 'raise SystemExit(exit_code)' in startup
     assert 'StartRootDetector.bat' in startup
+    assert 'Online Setup' in startup and 'Offline Setup' in startup
+    assert 'window or browser tab' in startup
 
 
 def test_windows_workflow_uploads_only_the_full_portable_zip():
