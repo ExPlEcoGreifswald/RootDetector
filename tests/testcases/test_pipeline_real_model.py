@@ -8,6 +8,7 @@ import pytest
 from backend.pipeline import PipelineManager
 from backend import root_tracking
 from backend import tracking_matcher
+from backend.security import ValidationError, sha256
 from backend.settings import Settings
 from base.backend.app import get_cache_path, setup_cache
 import torch
@@ -23,7 +24,9 @@ def test_released_detection_model_saves_and_reloads_exact_path(released_settings
     destination = tmp_path / 'literal-%Y-model.pt.zip'
     model = released_settings.models['detection']
     model.save(destination)
-    restored = Settings.load_modelfile(str(destination))
+    with pytest.raises(ValidationError, match='not trusted'):
+        Settings.load_modelfile(str(destination))
+    restored = Settings.load_modelfile(str(destination), explicit_digest=sha256(str(destination)))
     expected, actual = model.state_dict(), restored.state_dict()
     assert expected.keys() == actual.keys()
     assert all(torch.equal(value.cpu(), actual[name].cpu()) for name, value in expected.items())

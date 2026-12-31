@@ -1,6 +1,5 @@
 from base.backend.app import App as BaseApp
 from base.backend.app import parser as base_parser
-from base.backend.paths import get_models_path
 
 import hmac
 import json
@@ -20,6 +19,7 @@ from werkzeug.wsgi import ClosingIterator
 
 import backend
 import backend.jobs
+import backend.model_trust
 import backend.training
 import backend.training_jobs
 import backend.pipeline
@@ -39,9 +39,8 @@ class App(BaseApp):
         self.session_token = secrets.token_urlsafe(32)
         self.max_upload_bytes = backend.security.configured_max_upload_bytes()
         backend.diagnostics.configure_logging()
-        # Packaged Windows releases contain the manifest but fetch the large
-        # verified model files on first launch. Source/Docker users can prefetch
-        # them explicitly to make startup deterministic.
+        # Installed builds use the offline package. Portable/source users can
+        # prefetch the exact same reference files before first launch.
         backend.settings.ensure_pretrained_models()
         
         super().__init__(*args, **kw)
@@ -70,6 +69,7 @@ class App(BaseApp):
         self.view_functions['file_upload'] = self.file_upload
         self.view_functions['images'] = self.images
         self.view_functions['get_set_settings'] = self.get_set_settings
+        self.route('/api/models/trust', methods=['POST'])(self.trust_model)
         self.route('/api/session', methods=['GET'])(self.get_session)
         self.route('/api/desktop/activity', methods=['GET'])(self.get_desktop_activity)
         self.route('/api/version', methods=['GET'])(self.get_version)
@@ -158,6 +158,15 @@ class App(BaseApp):
                     'invalid_session_token',
                     'The local session token is missing or invalid. Reload Root Detector and try again.',
                     403,
+                )
+            if getattr(self.settings, 'blocked_models', None) and flask.request.endpoint in {
+                'secure_process_image', 'process_root_tracking', 'postprocess_detection',
+                'create_pipeline_run', 'retry_pipeline_run', 'create_training_run', 'training',
+            }:
+                return self.json_error(
+                    'model_review_required',
+                    'Review the unavailable model selections in Settings and save before processing.',
+                    409,
                 )
         return None
 
@@ -631,6 +640,16 @@ class App(BaseApp):
             )
         return flask.send_file(full_path)
 
+    def trust_model(self):
+        body = flask.request.get_json(silent=True)
+        if not isinstance(body, dict) or body.get('trust') is not True:
+            raise backend.security.ValidationError('Confirm model trust explicitly.', 'model_not_trusted')
+        kind = body.get('kind')
+        name = backend.model_trust.approve(kind, body.get('filename'), body.get('sha256'))
+        if self.settings.active_models.get(kind) == name:
+            self.settings.blocked_models[kind] = name
+        return flask.jsonify({'trusted': True})
+
     def get_set_settings(self):
         if flask.request.method == 'GET':
             return flask.jsonify(self.settings.get_settings_as_dict())
@@ -716,7 +735,14 @@ class App(BaseApp):
         merged_models.update(active_models)
         updated_settings.update(request_data)
         updated_settings['active_models'] = merged_models
-        self.settings.set_settings(updated_settings)
+        with self.training_manager.lock:
+            if self.training_manager.active_run() is not None:
+                return self.json_error('training_busy', 'Wait for training to finish before changing settings.', 409)
+            before = dict(getattr(self.settings, 'models', {}))
+            self.settings.set_settings(updated_settings)
+            for kind, model in before.items():
+                if self.settings.models.get(kind) is not model:
+                    self.training_results.pop(kind, None)
         return flask.jsonify({'saved': True})
 
     def delete_image(self, path):
@@ -1059,6 +1085,12 @@ class App(BaseApp):
         return flask.jsonify(snapshot), 500 if snapshot['state'] == 'failed' else 200
 
     def save_model(self):
+        with self.training_manager.lock:
+            if self.training_manager.active_run() is not None:
+                return self.json_error('training_busy', 'Wait for training to finish before saving.', 409)
+            return self._save_completed_model()
+
+    def _save_completed_model(self):
         request_data = flask.request.get_json(force=True) or {}
         newname = backend.security.validate_filename(request_data.get('newname'))
         if newname.endswith('.pt.zip'):
@@ -1074,10 +1106,8 @@ class App(BaseApp):
                 'Only a successfully completed training run can be saved.',
                 409,
             )
-        model_folder = os.path.join(get_models_path(), modeltype)
-        os.makedirs(model_folder, exist_ok=True)
-        path = backend.security.safe_resolve(model_folder, newname + '.pt.zip', {'.zip'})
-        handle, staged_path = tempfile.mkstemp(prefix='.model-save-', suffix='.pt.zip', dir=model_folder)
+        path = backend.model_trust.training_destination(modeltype, newname + '.pt.zip')
+        handle, staged_path = tempfile.mkstemp(prefix='.model-save-', suffix='.pt.zip', dir=str(path.parent))
         os.close(handle)
         try:
             # Released save() treats strings as strftime templates and appends
@@ -1085,7 +1115,7 @@ class App(BaseApp):
             self.settings.models[modeltype].save(Path(staged_path))
             if not os.path.getsize(staged_path):
                 raise RuntimeError('The model writer did not produce a model package.')
-            os.replace(staged_path, path)
+            backend.model_trust.save_trained(modeltype, staged_path, path, self.settings.models[modeltype])
         finally:
             if os.path.isfile(staged_path):
                 os.remove(staged_path)

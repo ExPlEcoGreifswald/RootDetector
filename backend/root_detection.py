@@ -9,6 +9,7 @@ import numpy as np
 import PIL.Image
 from backend import postprocessing
 from backend import jobs
+from backend import model_trust
 import backend
 from base.backend.pubsub import PubSub
 from base.backend.app import get_cache_path, get_models_path
@@ -107,6 +108,9 @@ def _model_identity(settings:tp.Any, modeltype:str='detection') -> dict:
             mark_model_updated(settings, modeltype)
         identity['unsaved_revision'] = settings._model_revisions[modeltype]
         return identity
+    loaded = model_trust.identity(getattr(settings, 'models', {}).get(modeltype))
+    if loaded is not None:
+        return dict(identity, **loaded)
     for ending in ['.pt.zip', '.pt', '.pkl']:
         candidate = os.path.join(get_models_path(), modeltype, modelname + ending)
         if modelname and os.path.isfile(candidate):
