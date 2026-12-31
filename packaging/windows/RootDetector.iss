@@ -31,10 +31,13 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\..\builds
 #ifdef Online
 OutputBaseFilename=RootDetector-Windows-Online-Setup
+Compression=lzma2/normal
 #else
 OutputBaseFilename=RootDetector-Windows-Setup
+; Keep RC9's compression level for the large GPU payload. Using normal here
+; made the offline download larger even after removing build libraries.
+Compression=lzma2/max
 #endif
-Compression=lzma2/normal
 SolidCompression=yes
 SetupIconFile=RootDetector.ico
 UninstallDisplayIcon={app}\RootDetector.exe
